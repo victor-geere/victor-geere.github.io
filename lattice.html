@@ -589,7 +589,7 @@ function renderReadouts() {
   document.getElementById("hdrinfo").textContent = "OU theta=" + p.theta.toPrecision(4) + "/d, exp(mu)=$" + fmtN(p.muUSD, 0) + ", sigma=" + (p.sigmaAnn * 100).toFixed(1) + "% ann., S0=$" + fmtN(p.S0, 0) + ", N=" + N + ", seed=" + p.seed;
 }
 
-/* ---------- Simulated Annealing optimizer (strategy parameters only; OU params, buckets, costs, toggles stay fixed) ---------- */
+/* ---------- Adaptive Simulated Annealing (strategy params only; OU params, buckets, costs, toggles stay fixed) ---------- */
 const TURNOVER_PENALTY = 0.05;
 const SA_PARAMS = [
   { k: "skimBps",     lo: 5,    hi: 200,  q: 0.5 },
@@ -616,34 +616,117 @@ function setOptLock(lock) {
 }
 function toggleOptimize() {
   if (opt && opt.running) { opt.cancel = true; return; }
-  const totalIter = 600, T0 = 1.0, Tmin = 0.005, CHUNK = 20;
+  const maxIter = 1500, CHUNK = 20, Tmin = 0.002, Tmax = 1.5, T0 = 0.8;
+  const IMPROVE_EPS = 1e-4, W = 25, MAX_RESTARTS = 3;
   const N = Math.max(50, Math.min(1000, Math.round(p.N)));
   const S = genPath(p.theta, Math.log(p.muUSD), p.sigmaAnn, p.S0, N, p.seed);
   const rnd = mulberry32((p.seed ^ 0x9E3779B9) >>> 0);
   const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());
   const clampQ = (d, v) => { v = Math.min(d.hi, Math.max(d.lo, v)); return Math.min(d.hi, Math.max(d.lo, Math.round(v / d.q) * d.q)); };
+  const clampQBand = (d, v, lo, hi) => { v = Math.min(hi, Math.max(lo, v)); return Math.min(hi, Math.max(lo, Math.round(v / d.q) * d.q)); };
   const base = Object.assign({}, p);
   for (const d of SA_PARAMS) if (!d.discrete) base[d.k] = clampQ(d, base[d.k]);
   if (base.crashPrimary !== 0.3 && base.crashPrimary !== 0.5) base.crashPrimary = 0.3;
   let cur0 = Object.assign({}, base), curEv = saScore(S, cur0);
   let bestParams = Object.assign({}, cur0), bestScore = curEv.score, bestSharpe = curEv.sharpe, bestTurnover = curEv.turnover;
-  let iter = 0, T = T0, acc = 0;
+  let iter = 0, T = T0, acc = 0, stagnant = 0, restarts = 0, phase = "explore", stopped = false;
+  const hist = [];
   const el = document.getElementById("optStatus"), btn = document.getElementById("btnOpt");
   opt = { running: true, cancel: false };
   const me = opt;
   btn.textContent = "Cancel optimization"; btn.classList.add("running"); setOptLock(true);
   const f2 = (v) => isFinite(v) ? v.toFixed(3) : String(v);
   const show = (head) => {
-    el.textContent = head + "\niteration " + iter + " / " + totalIter + "   temperature T = " + T.toFixed(4) + "   accepted " + acc +
+    el.textContent = (head ? head + "\n" : "") +
+      "phase " + phase + "   iteration " + iter + " / " + maxIter + "   temperature T = " + T.toFixed(4) +
+      "   stagnant " + stagnant + "   accepted " + acc + "   restarts " + restarts +
       "\nbest OOS Sharpe = " + f2(bestSharpe) + "   best objective = " + f2(bestScore) + "   best turnover(ann) = " + f2(bestTurnover) +
       "\ncurrent objective = " + f2(curEv.score);
+  };
+  const considerBest = (cand, ev) => {
+    if (ev.score > bestScore + IMPROVE_EPS) stagnant = 0;
+    else stagnant++;
+    if (ev.score > bestScore) {
+      bestScore = ev.score; bestSharpe = ev.sharpe; bestTurnover = ev.turnover; bestParams = Object.assign({}, cand);
+    }
+  };
+  const windowMeans = () => {
+    if (hist.length < W * 2) return { have: false, recent: NaN, prior: NaN };
+    let prior = 0, recent = 0;
+    for (let k = 0; k < W; k++) { prior += hist[hist.length - 2 * W + k]; recent += hist[hist.length - W + k]; }
+    return { have: true, recent: recent / W, prior: prior / W };
+  };
+  const perturbBest = (frac) => {
+    const out = Object.assign({}, bestParams);
+    for (const d of SA_PARAMS) {
+      if (d.discrete) { if (rnd() < 0.2) out[d.k] = out[d.k] === 0.3 ? 0.5 : 0.3; }
+      else { const span = d.hi - d.lo; out[d.k] = clampQ(d, bestParams[d.k] + (rnd() * 2 - 1) * frac * span); }
+    }
+    return out;
+  };
+  const propose = () => {
+    const cand = Object.assign({}, cur0);
+    const polish = phase === "polish";
+    const nPick = 1 + Math.floor(rnd() * 3), picked = [];
+    while (picked.length < nPick) { const i = Math.floor(rnd() * SA_PARAMS.length); if (picked.indexOf(i) < 0) picked.push(i); }
+    for (const i of picked) {
+      const d = SA_PARAMS[i];
+      if (d.discrete) {
+        if (polish) { if (rnd() < 0.05) cand[d.k] = cand[d.k] === 0.3 ? 0.5 : 0.3; else cand[d.k] = bestParams[d.k]; }
+        else if (rnd() < 0.25) cand[d.k] = cand[d.k] === 0.3 ? 0.5 : 0.3;
+      } else if (polish) {
+        const span = d.hi - d.lo, cap = 0.06 * span;
+        let step = gauss() * cap; if (step > cap) step = cap; if (step < -cap) step = -cap;
+        const loB = Math.max(d.lo, bestParams[d.k] - 0.12 * span), hiB = Math.min(d.hi, bestParams[d.k] + 0.12 * span);
+        cand[d.k] = clampQBand(d, cand[d.k] + step, loB, hiB);
+      } else if (rnd() < 0.2) cand[d.k] = clampQ(d, d.lo + rnd() * (d.hi - d.lo));
+      else {
+        const scale = Math.sqrt(Math.min(1, Math.max(Tmin, T) / T0));
+        cand[d.k] = clampQ(d, cand[d.k] + gauss() * 0.25 * (d.hi - d.lo) * scale);
+      }
+    }
+    return cand;
+  };
+  const adaptCool = () => {
+    const wm = windowMeans();
+    if (stagnant < 12 || (wm.have && wm.recent > wm.prior + IMPROVE_EPS)) T = Math.max(Tmin, T * 0.997);
+    else if (stagnant >= 20 || (wm.have && wm.recent <= wm.prior)) T = Math.max(Tmin, T * 0.965);
+    else T = Math.max(Tmin, T * 0.988);
+    if (T > Tmax) T = Tmax;
+  };
+  const maybePhase = () => {
+    const inSearch = phase === "explore" || phase.indexOf("restart") === 0;
+    if (inSearch && stagnant >= 80) {
+      if (restarts < MAX_RESTARTS && (maxIter - iter) > 200) {
+        restarts++;
+        cur0 = perturbBest(0.18);
+        curEv = saScore(S, cur0);
+        if (curEv.score > bestScore) {
+          bestScore = curEv.score; bestSharpe = curEv.sharpe; bestTurnover = curEv.turnover; bestParams = Object.assign({}, cur0);
+        }
+        T = Math.max(0.15, 0.45 * Math.pow(0.65, restarts - 1));
+        if (T > Tmax) T = Tmax;
+        stagnant = 0;
+        phase = "restart #" + restarts;
+      } else {
+        phase = "polish";
+        cur0 = Object.assign({}, bestParams);
+        curEv = { score: bestScore, sharpe: bestSharpe, turnover: bestTurnover };
+        T = 0.03;
+        stagnant = 0;
+      }
+    }
+    if (phase === "polish" && stagnant >= 100) { phase = "converged"; stopped = true; }
   };
   const finish = (cancelled) => {
     me.running = false; btn.textContent = "Optimize (Simulated Annealing)"; btn.classList.remove("running"); setOptLock(false);
     if (cancelled) { show("Cancelled. Parameters left unchanged."); return; }
+    phase = "converged";
     for (const d of SA_PARAMS) p[d.k] = bestParams[d.k];
     syncAll(); recompute();
-    el.textContent = "Done. Best parameters applied to all sliders; KPIs and charts refreshed.\niterations " + iter + " / " + totalIter + "   final T = " + T.toFixed(4) + "   accepted " + acc +
+    el.textContent = "Converged. Best parameters applied to all sliders; KPIs and charts refreshed.\n" +
+      "phase " + phase + "   iterations " + iter + " / " + maxIter + "   final T = " + T.toFixed(4) +
+      "   stagnant " + stagnant + "   accepted " + acc + "   restarts " + restarts +
       "\nbest OOS Sharpe = " + f2(bestSharpe) + "   turnover (ann., x equity) = " + f2(bestTurnover) + "   objective = " + f2(bestScore) +
       "   (objective = OOS Sharpe - " + TURNOVER_PENALTY + " x turnover)\n" +
       SA_PARAMS.map(d => d.k + "=" + (d.discrete ? Math.round(bestParams[d.k] * 100) + "%" : +bestParams[d.k].toFixed(3))).join("  ");
@@ -651,26 +734,19 @@ function toggleOptimize() {
   function step() {
     if (me.cancel) { finish(true); return; }
     try {
-      const end = Math.min(totalIter, iter + CHUNK);
-      for (; iter < end; iter++) {
-        T = T0 * Math.pow(Tmin / T0, iter / totalIter);
-        const scale = Math.sqrt(T / T0), cand = Object.assign({}, cur0);
-        const nPick = 1 + Math.floor(rnd() * 3), picked = [];
-        while (picked.length < nPick) { const i = Math.floor(rnd() * SA_PARAMS.length); if (picked.indexOf(i) < 0) picked.push(i); }
-        for (const i of picked) {
-          const d = SA_PARAMS[i];
-          if (d.discrete) { if (rnd() < 0.25) cand[d.k] = cand[d.k] === 0.3 ? 0.5 : 0.3; }
-          else if (rnd() < 0.2) cand[d.k] = clampQ(d, d.lo + rnd() * (d.hi - d.lo));
-          else cand[d.k] = clampQ(d, cand[d.k] + gauss() * 0.25 * (d.hi - d.lo) * scale);
-        }
+      const end = Math.min(maxIter, iter + CHUNK);
+      for (; iter < end; ) {
+        iter++;
+        const cand = propose();
         const ev = saScore(S, cand), delta = ev.score - curEv.score;
-        if (delta >= 0 || rnd() < Math.exp(delta / T)) {
-          cur0 = cand; curEv = ev; acc++;
-          if (ev.score > bestScore) { bestScore = ev.score; bestSharpe = ev.sharpe; bestTurnover = ev.turnover; bestParams = Object.assign({}, cand); }
-        }
+        if (delta >= 0 || rnd() < Math.exp(delta / Math.max(T, Tmin))) { cur0 = cand; curEv = ev; acc++; }
+        hist.push(ev.score);
+        considerBest(cand, ev);
+        adaptCool();
+        maybePhase();
+        if (stopped || iter >= maxIter) break;
       }
-      T = T0 * Math.pow(Tmin / T0, Math.min(iter, totalIter) / totalIter);
-      if (iter >= totalIter) { finish(false); return; }
+      if (stopped || iter >= maxIter) { finish(false); return; }
       show("Optimizing...");
       setTimeout(step, 0);
     } catch (e) {
@@ -681,6 +757,7 @@ function toggleOptimize() {
   show("Optimizing...");
   setTimeout(step, 0);
 }
+
 
 let pending = false;
 function schedule() { if (pending) return; pending = true; requestAnimationFrame(recompute); }
