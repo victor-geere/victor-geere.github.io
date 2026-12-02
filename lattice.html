@@ -1,0 +1,586 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>3-Bucket OU Synthetic-Path Simulator</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0e1116;--panel:#161b22;--line:#2a3140;--tx:#d7dde8;--mut:#8b95a7;--g:#3fb950;--r:#f85149;--b:#58a6ff;--o:#e3a008;--p:#bc8cff}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--tx);font:13px/1.4 system-ui,Segoe UI,Roboto,sans-serif}
+header{padding:10px 16px;border-bottom:1px solid var(--line);display:flex;gap:16px;align-items:baseline;flex-wrap:wrap}
+header h1{font-size:16px;margin:0}
+header span{color:var(--mut);font-size:12px}
+#wrap{display:flex;align-items:flex-start}
+#side{width:340px;flex:0 0 340px;padding:10px 12px;border-right:1px solid var(--line);height:calc(100vh - 44px);overflow-y:auto;position:sticky;top:0}
+#main{flex:1;min-width:0;padding:10px 14px}
+fieldset{border:1px solid var(--line);border-radius:6px;margin:0 0 10px;padding:6px 10px 8px}
+legend{color:var(--b);font-weight:600;padding:0 4px}
+.row{display:grid;grid-template-columns:104px 1fr 92px;gap:6px;align-items:center;margin:3px 0}
+.row label{color:var(--mut);font-size:12px}
+.row input[type=range]{width:100%;margin:0}
+.row input[type=number]{width:100%;background:#0b0f14;color:var(--tx);border:1px solid var(--line);border-radius:4px;padding:2px 4px;font:12px ui-monospace,Consolas,monospace}
+.tg{display:block;margin:3px 0;cursor:pointer}
+.tg input{margin-right:6px}
+button{background:#21262d;color:var(--tx);border:1px solid var(--line);border-radius:5px;padding:4px 9px;cursor:pointer;font-size:12px}
+button:hover{background:#2b323c}
+.mono{font-family:ui-monospace,Consolas,monospace}
+#fit{font-size:12px;color:var(--mut);margin-top:6px}
+#fit b{color:var(--tx);font-weight:500}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-bottom:10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 9px}
+.card .k{color:var(--mut);font-size:11px}
+.card .v{font:600 15px ui-monospace,Consolas,monospace}
+.pos{color:var(--g)}.neg{color:var(--r)}
+table{border-collapse:collapse;width:100%;font:12px ui-monospace,Consolas,monospace;margin-bottom:10px}
+th,td{border-bottom:1px solid var(--line);padding:3px 6px;text-align:right;white-space:nowrap}
+th{color:var(--mut);font-weight:500}
+th:first-child,td:first-child{text-align:left}
+.tablewrap{overflow-x:auto;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 6px;margin-bottom:10px}
+.chart{background:var(--panel);border:1px solid var(--line);border-radius:6px;margin-bottom:10px;padding:4px 6px}
+.chart h3{margin:2px 4px;font-size:12px;color:var(--mut);font-weight:500;display:flex;gap:12px;flex-wrap:wrap}
+.chart canvas{width:100%;display:block}
+.lg i{display:inline-block;width:10px;height:3px;margin-right:4px;vertical-align:middle}
+#hover{font:12px ui-monospace,Consolas,monospace;color:var(--tx);min-height:18px;padding:2px 4px}
+#err{color:var(--r);padding:6px 12px;display:none}
+.note{color:var(--mut);font-size:11px;margin:4px 0}
+</style>
+</head>
+<body>
+<header>
+  <h1>3-Bucket Strategy on a Synthetic OU Path</h1>
+  <span id="hdrinfo"></span>
+  <span>Single file, no dependencies, deterministic (Mulberry32 + Box-Muller). Simulation only. No orders.</span>
+</header>
+<div id="err"></div>
+<div id="wrap">
+<div id="side">
+  <fieldset><legend>OU path (log-price)</legend>
+    <div id="ouctl"></div>
+    <div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">
+      <button id="btnFit">Reset to BTC OU fit</button>
+      <button id="btnDef">Reset strategy defaults</button>
+    </div>
+    <div id="fit"></div>
+  </fieldset>
+  <fieldset><legend>Buckets / costs / triggers</legend>
+    <div id="stctl"></div>
+    <div class="row"><label>Primary crash</label>
+      <div style="grid-column:2/4"><label class="tg" style="display:inline;margin-right:12px"><input type="radio" name="crash" value="0.3" checked>30%</label>
+      <label class="tg" style="display:inline"><input type="radio" name="crash" value="0.5">50%</label></div></div>
+    <div class="note">Both 30% and 50% are always run and overlaid. "Primary" drives the price markers, exposure, bucket charts and the readout cards.</div>
+  </fieldset>
+  <fieldset><legend>Layers</legend>
+    <label class="tg"><input type="checkbox" id="t_cone" checked>EWMA shrink-wrapped cone (display + feeds Elastic M)</label>
+    <label class="tg"><input type="checkbox" id="t_elastic" checked>Elastic M exposure profile</label>
+    <label class="tg"><input type="checkbox" id="t_velocity" checked>Velocity-dependent skim</label>
+    <label class="tg"><input type="checkbox" id="t_steep" checked>Steepness-proportional dip refill</label>
+    <label class="tg"><input type="checkbox" id="t_harvester" checked>Liquidation-harvester short (0.5x, survival trim, flush harvest)</label>
+    <label class="tg"><input type="checkbox" id="t_overlay" checked>Profitability exposure overlay (asymmetric hysteresis)</label>
+    <label class="tg"><input type="checkbox" id="t_tip" checked>One-sided TIP floor breaker (curves, charts, readouts)</label>
+    <div class="note">Cone off = no cone drawn and Elastic M is bypassed (full refill everywhere). Unchecking harvester gives a standard 1x short.</div>
+  </fieldset>
+</div>
+<div id="main">
+  <div class="cards" id="cards"></div>
+  <div class="tablewrap"><table id="cmp"></table></div>
+  <div class="chart"><h3>Synthetic OU price (log axis) &middot; <span class="lg"><i style="background:#58a6ff"></i>price</span><span class="lg"><i style="background:#8b95a7"></i>cone edges</span><span class="lg"><i style="background:#e3a008"></i>M peaks</span><span class="lg"><i style="background:#bc8cff"></i>EWMA anchor</span><span class="lg">&#9660; Rule 3 crash</span><span class="lg">&#9670; flush harvest</span><span class="lg">&#10005; TIP</span></h3><canvas id="c_price" height="270"></canvas></div>
+  <div id="hover"></div>
+  <div class="chart"><h3>Equity &middot; <span class="lg"><i style="background:#3fb950"></i>30% trigger</span><span class="lg"><i style="background:#f85149"></i>50% trigger</span><span class="lg"><i style="background:#8b95a7"></i>Buy & hold</span><span class="lg"><i style="background:#e3a008"></i>TIP floor</span></h3><canvas id="c_eq" height="230"></canvas></div>
+  <div class="chart"><h3>Drawdown from peak</h3><canvas id="c_dd" height="140"></canvas></div>
+  <div class="chart"><h3>Exposure multiplier m<sub>t</sub> (primary trigger)</h3><canvas id="c_m" height="120"></canvas></div>
+  <div class="chart"><h3>Buckets over time (primary trigger) &middot; <span class="lg"><i style="background:#58a6ff"></i>Long</span><span class="lg"><i style="background:#f85149"></i>Short equity</span><span class="lg"><i style="background:#3fb950"></i>Reserve</span></h3><canvas id="c_bk" height="180"></canvas></div>
+  <div class="note" id="foot"></div>
+</div>
+</div>
+
+<script>
+"use strict";
+/* ---------- embedded data: last 365 BTC/USDT daily closes (Binance via ccxt), 2024-12-02 .. 2025-12-01 ---------- */
+const BTC_FIRST = "2024-12-02", BTC_LAST = "2025-12-01";
+const BTC_CLOSES = [95840.62,95849.69,98587.32,96945.63,99740.84,99831.99,101109.59,97276.47,96593.0,101125.0,100004.29,101424.25,101420.0,104463.99,106058.66,106133.74,100204.01,97461.86,97805.44,97291.99,95186.27,94881.47,98663.58,99429.6,95791.6,94299.03,95300.0,93738.2,92792.05,93576.0,94591.79,96984.79,98174.18,98220.5,98363.61,102235.6,96954.61,95060.61,92552.49,94726.11,94599.99,94545.06,94536.1,96560.86,100497.35,99987.3,104077.48,104556.23,101331.57,102260.01,106143.82,103706.66,103910.34,104870.5,104746.85,102620.0,102082.83,101335.52,103733.24,104722.94,102429.56,100635.65,97700.59,101328.52,97763.13,96612.43,96554.35,96506.8,96444.74,96462.75,97430.82,95778.2,97869.99,96608.14,97500.48,97569.66,96118.12,95780.0,95671.74,96644.37,98305.0,96181.98,96551.01,96258.0,91552.88,88680.4,84250.09,84708.58,84349.94,86064.53,94270.0,86220.61,87281.98,90606.01,89931.89,86801.75,86222.45,80734.37,78595.86,82932.99,83680.12,81115.78,83983.2,84338.44,82574.53,84010.03,82715.03,86845.94,84223.39,84088.79,83840.59,86082.5,87498.16,87392.87,86909.17,87232.01,84424.38,82648.54,82389.99,82550.01,85158.34,82516.29,83213.09,83889.87,83537.99,78430.0,79163.24,76322.42,82615.22,79607.3,83423.84,85276.9,83760.0,84591.58,83643.99,84030.38,84947.91,84474.69,85077.01,85179.24,87516.23,93442.99,93691.08,93980.47,94638.68,94628.0,93749.3,95011.18,94256.82,94172.0,96489.91,96887.14,95856.42,94277.62,94733.68,96834.02,97030.5,103261.6,102971.99,104809.53,104118.0,102791.32,104103.72,103507.82,103763.71,103463.9,103126.65,106454.26,105573.74,106849.99,109643.99,111696.21,107318.3,107761.91,109004.19,109434.79,108938.17,107781.78,105589.75,103985.48,104591.88,105642.93,105857.99,105376.89,104696.86,101508.68,104288.44,105552.15,105734.0,110263.02,110274.39,108645.12,105671.73,106066.59,105414.64,105594.01,106794.53,104551.17,104886.78,104658.59,103297.99,102120.01,100963.87,105333.93,106083.0,107340.58,106947.06,107047.59,107296.79,108356.93,107146.5,105681.14,108849.6,109584.78,107984.24,108198.12,109203.84,108262.94,108922.98,111233.99,116010.0,117527.66,117420.0,119086.64,119841.18,117758.09,118630.43,119177.56,117924.84,117840.0,117265.12,117380.36,119954.42,118755.99,118340.99,117614.31,117919.99,119415.55,118062.32,117950.76,117840.3,115764.08,113297.93,112546.35,114208.8,115055.03,114129.75,114992.27,117472.01,116674.74,116462.25,119294.01,118686.0,120134.08,123306.43,118295.09,117342.05,117380.66,117405.01,116227.05,112872.94,114271.24,112500.0,116935.99,115438.05,113493.59,110111.98,111763.22,111262.01,112566.9,108377.4,108816.33,108246.35,109237.42,111240.01,111705.71,110730.87,110659.99,110187.97,111137.34,112065.23,111546.39,113960.0,115482.69,116029.42,115918.29,115268.01,115349.71,116788.96,116447.59,117073.53,115632.38,115685.63,115232.29,112650.99,111998.8,113307.0,108994.49,109643.46,109635.85,112163.95,114311.96,114048.93,118594.99,120529.35,122232.0,122391.0,123482.31,124658.54,121332.95,123306.0,121662.4,112774.5,110644.4,114958.8,115166.0,113028.14,110763.28,108194.28,106431.68,107185.01,108642.78,110532.09,108297.67,107567.44,110078.18,111004.89,111646.27,114559.4,114107.65,112898.45,110021.29,108322.88,109608.01,110098.1,110540.68,106583.04,101497.22,103885.16,101346.04,103339.08,102312.94,104722.96,106011.13,103058.99,101654.37,99692.02,94594.0,95596.24,94261.44,92215.14,92960.83,91554.96,86637.23,85129.43,84739.74,86830.0,88300.01,87369.96,90484.02,91333.95,90890.7,90802.44,90360.0,86286.01];
+const THETA_FLOOR = 0.005;   // per day, used only if raw OLS phi >= 1 (or implied theta below floor / mu absurd)
+const DAYS = 365;
+
+/* ---------- OU fit: exact discrete-time AR(1) on log-price, dt = 1 day ---------- */
+function fitOU(cl) {
+  const n = cl.length, m = n - 1, X = cl.map(Math.log);
+  let sx = 0, sy = 0, sall = 0;
+  for (let i = 0; i < m; i++) { sx += X[i]; sy += X[i + 1]; }
+  for (let i = 0; i < n; i++) sall += X[i];
+  const mx = sx / m, my = sy / m;
+  let sxx = 0, sxy = 0;
+  for (let i = 0; i < m; i++) { sxx += (X[i] - mx) * (X[i] - mx); sxy += (X[i] - mx) * (X[i + 1] - my); }
+  const phi = sxy / sxx, cc = my - phi * mx;
+  const thetaRaw = phi > 0 ? -Math.log(phi) : NaN;
+  let theta, mu, floored = false;
+  const muRaw = cc / (1 - phi);
+  if (phi > 0 && phi < 1 && thetaRaw >= THETA_FLOOR && isFinite(muRaw) && muRaw > Math.log(1000) && muRaw < Math.log(1e7)) {
+    theta = thetaRaw; mu = muRaw;
+  } else { theta = THETA_FLOOR; mu = sall / n; floored = true; }
+  const e1 = Math.exp(-theta);
+  let ss = 0;
+  for (let i = 0; i < m; i++) { const r = X[i + 1] - X[i] * e1 - mu * (1 - e1); ss += r * r; }
+  const s = Math.sqrt(ss / (m - 2));
+  const sigD = s / Math.sqrt((1 - Math.exp(-2 * theta)) / (2 * theta));
+  return { n, phi, thetaRaw, theta, mu, expMu: Math.exp(mu), sigD, sigA: sigD * Math.sqrt(DAYS),
+           floored, halfLife: Math.LN2 / theta, S0: cl[n - 1] };
+}
+
+/* ---------- deterministic PRNG + normal transform (Mulberry32, Box-Muller cos branch) ---------- */
+function mulberry32(a) {
+  a = a >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+function genPath(theta, mu, sigmaAnn, S0, N, seed) {
+  const rnd = mulberry32(seed), e1 = Math.exp(-theta);
+  const sd = (sigmaAnn / Math.sqrt(DAYS)) * Math.sqrt((1 - Math.exp(-2 * theta)) / (2 * theta));
+  const S = new Float64Array(N + 1);
+  let X = Math.log(S0); S[0] = S0;
+  for (let t = 1; t <= N; t++) {
+    const u1 = 1 - rnd(), u2 = rnd();
+    const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    X = X * e1 + mu * (1 - e1) + sd * z;
+    S[t] = Math.exp(X);
+  }
+  return S;
+}
+
+/* ---------- strategy engine (daily steps on the generated path) ---------- */
+function simulate(S, p, crash, tipOn) {
+  const N = S.length - 1, c = (p.fee + p.slip) / 1e4, lam = 0.94, tEffMax = 1 / (1 - lam);
+  const E0 = p.long + p.short + p.reserve, floorEq = p.tipFloor / 100 * E0, shortCfg = p.short;
+  const sf = p.harvester ? 0.5 : 1.0;
+  const o = { eq: new Float64Array(N + 1), L: new Float64Array(N + 1), SE: new Float64Array(N + 1), R: new Float64Array(N + 1),
+              m: new Float64Array(N + 1), anchor: new Float64Array(N + 1), w: new Float64Array(N + 1),
+              Phi: new Float64Array(N + 1), Plo: new Float64Array(N + 1),
+              mark3: [], markFlush: [], markTip: [] };
+  let L = p.long, R = p.reserve, Cb = p.short, Pe = S[0], Ns = Cb > 0 ? sf * Cb : 0, tf = 1;
+  let px = S[0], fees = 0, borrowTot = 0, m = 1, mPrev = 1, eqPeak = E0, halted = false;
+  let Lref = L, peakS = S[0], refP = S[0], r1 = 0, r2 = 0, r3 = 0, flush = 0, tipN = 0, trims = 0, skimN = 0;
+  let wipedEver = false, wipeStep = -1, wipeCount = 0, maxResid = 0;
+  let mean = 0, varr = Math.pow(p.sigmaAnn / Math.sqrt(DAYS), 2), anchor = Math.log(S[0]), Eext = 0;
+
+  const U = () => Ns > 0 ? Ns * (Pe - px) / Pe : 0;
+  const SE = () => Ns > 0 ? Math.max(0, Cb + U()) : Math.max(0, Cb);
+  const wipeCheck = (t) => {
+    if (Ns > 0 && Cb + U() <= 0) { Ns = 0; Cb = 0; wipedEver = true; wipeCount++; if (wipeStep < 0) wipeStep = t; }
+  };
+  const shortResize = (newNs) => {
+    if (newNs < 0) newNs = 0;
+    if (Ns <= 0) { if (newNs > 0) { Ns = newNs; Pe = px; const f = newNs * c; Cb -= f; fees += f; } return; }
+    if (newNs < Ns) {
+      const cut = Ns - newNs, real = U() * (cut / Ns);
+      Cb += real; const f = cut * c; Cb -= f; fees += f; Ns = newNs; if (Ns <= 1e-12) Ns = 0;
+    } else if (newNs > Ns) {
+      const add = newNs - Ns, u = U();
+      Pe = px / (1 - u / newNs); Ns = newNs; const f = add * c; Cb -= f; fees += f;
+    }
+  };
+  const nsFull = () => sf * Cb;
+
+  const setRec = (t) => {
+    const se = SE();
+    o.L[t] = L; o.R[t] = R; o.SE[t] = se; o.eq[t] = L + R + se; o.m[t] = m;
+  };
+  const coneRec = (t, w) => { o.anchor[t] = anchor; o.w[t] = w; o.Phi[t] = Math.exp(anchor + 0.5 * w); o.Plo[t] = Math.exp(anchor - 0.5 * w); };
+  coneRec(0, Math.sqrt(varr)); setRec(0);
+
+  for (let t = 1; t <= N; t++) {
+    px = S[t]; const pv = S[t - 1];
+    const eqPrevEnd = o.eq[t - 1];
+    /* borrow + mark */
+    if (Ns > 0) { const b = Ns * p.borrow / DAYS; Cb -= b; borrowTot += b; }
+    L *= px / pv;
+    if (px > peakS) peakS = px;
+    wipeCheck(t);
+    /* causal EWMA stats and shrink-wrapped cone */
+    const r = Math.log(px / pv);
+    mean = lam * mean + (1 - lam) * r;
+    const dm = r - mean; varr = lam * varr + (1 - lam) * dm * dm;
+    const sg = Math.max(Math.sqrt(varr), 1e-6);
+    anchor = lam * anchor + (1 - lam) * Math.log(px);
+    Eext = Math.max(Math.abs(Math.log(px) - anchor), lam * Eext);
+    const teff = Math.min(t, tEffMax);
+    const w = Math.max(sg, Math.min(2 * sg * Math.sqrt(teff), Eext));
+    coneRec(t, w);
+    const Phi = o.Phi[t], Plo = o.Plo[t];
+    const vup = Math.max(0, 0.5 * (mean / sg) + 0.5 * (r / sg));
+    const vdn = Math.max(0, 0.5 * (-mean / sg) + 0.5 * (-r / sg));
+    const eqMark = L + R + SE();
+    const feesAtOps = fees;
+    let eq = eqMark;
+    /* profitability overlay (equity drawdown, asymmetric hysteresis) */
+    mPrev = m;
+    if (eq > eqPeak) eqPeak = eq;
+    if (p.overlay) {
+      const dd = (eqPeak - eq) / eqPeak, tgt = Math.max(0.25, 1 - 2 * dd);
+      m += (tgt < m ? 0.25 : 0.08) * (tgt - m);
+      if (m > 1 - 1e-9) m = 1;
+    } else m = 1;
+    if (m < mPrev - 1e-12) {                       // decay step: shrink long and short proportionally
+      const tl = m * Lref;
+      if (L > tl) { const sell = L - tl, f = sell * c; L -= sell; R += sell - f; fees += f; }
+      if (Ns > 0) { const tn = tf * m * nsFull(); if (Ns > tn) shortResize(tn); }
+    } else if (m > mPrev + 1e-12 && !halted) {     // recovery step: grow back toward m * reference
+      const need = m * Lref - L;
+      if (need > 0 && R > 0) { const B = Math.min(R, need), f = B * c; R -= B; L += B - f; fees += f; }
+      if (Ns > 0 && tf === 1) { const tn = m * nsFull(); if (tn > Ns) shortResize(tn); }
+    }
+    wipeCheck(t);
+    /* one-sided TIP floor breaker: fires only below the floor, never touches long on the way up */
+    if (tipOn) {
+      if (!halted && eq < floorEq) {
+        const se = SE(), fc = Ns * c; fees += fc;
+        const cash = R + Math.max(0, se - fc);
+        Ns = 0; Cb = 0; R = 0; tf = 1;
+        const f = cash * c; fees += f; L += cash - f; Lref = L;
+        halted = true; tipN++; o.markTip.push(t);
+      } else if (halted && eq >= floorEq) halted = false;
+    }
+    /* harvester survival trim */
+    if (p.harvester && Ns > 0 && Cb > 0 && SE() <= 0.6 * Cb) { shortResize(Ns * 0.5); tf *= 0.5; trims++; }
+    wipeCheck(t);
+    /* Rules 3 / 2 on down moves */
+    const down = px < pv, dd = 1 - px / peakS;
+    let fired3 = false;
+    const harvest = (u, newNs) => {
+      const cc = Ns * c; Cb -= cc; fees += cc;
+      const f = u * c; L += u - f; fees += f;
+      Pe = px; Ns = Math.max(0, newNs);
+      if (Ns > 0) { const fo = Ns * c; Cb -= fo; fees += fo; }
+      if (Cb <= 0) { Ns = 0; Cb = 0; }
+    };
+    if (down && dd >= crash - 1e-12) {
+      r3++; fired3 = true; o.mark3.push(t);
+      if (Ns > 0) {
+        const u = U();
+        if (u > 0) { const nn = Math.min(0.5 * L, sf * Cb) * m; harvest(u, nn); tf = 1; }
+      }
+      peakS = px;
+    } else if (down) {
+      let f = 1;
+      if (p.elastic && p.cone && px < Plo) {
+        const lP = Math.log(Plo), lC = Math.log(peakS * (1 - crash)), span = lP - lC;
+        const x = span > 1e-12 ? Math.min(1, Math.max(0, (lP - Math.log(px)) / span)) : 1;
+        f = 1 - 0.5 * x;
+      }
+      if (p.steep) f *= Math.min(1, 0.5 + 0.5 * vdn);
+      const target = (p.overlay ? m : 1) * Lref, need = Math.max(0, target - L);
+      const B = Math.min(R, need) * f;
+      if (B > 1e-12) { const fe = B * c; R -= B; L += B - fe; fees += fe; r2++; }
+    }
+    if (p.harvester && !fired3 && down && vdn >= 2.0 && Ns > 0) {
+      const u = U();
+      if (u > 0) { harvest(u, Ns); flush++; o.markFlush.push(t); }
+    }
+    /* Rule 1 skim: reference price follows the trough down; +1% off it triggers the skim */
+    if (px < refP) refP = px;
+    else if (px >= refP * 1.01) {
+      if (!halted) {
+        const bps = p.skimBps * (p.velocity ? 1 + Math.min(3, vup) : 1);
+        const amt = Math.min(L, L * bps / 1e4), fe = amt * c;
+        L -= amt; fees += fe; const net = amt - fe; Lref = L;
+        let toR = net * p.skimSplit, toS = net - toR;
+        const room = Math.max(0, shortCfg - SE()), add = Math.min(toS, room);
+        Cb += add; toR += toS - add; R += toR; r1++; skimN++;
+      }
+      refP = px;
+    }
+    /* re-open a flat short once collateral has been rebuilt */
+    if (Ns <= 0 && !halted && shortCfg > 0 && Cb >= 0.5 * shortCfg) { shortResize(m * sf * Cb); tf = 1; }
+    wipeCheck(t);
+    setRec(t);
+    const resid = Math.abs(o.eq[t] - eqMark + (fees - feesAtOps));
+    if (resid > maxResid) maxResid = resid;
+  }
+  /* metrics */
+  const eqA = o.eq; let pk = eqA[0], mdd = 0; const rets = [];
+  const ddArr = new Float64Array(N + 1);
+  for (let t = 0; t <= N; t++) {
+    if (eqA[t] > pk) pk = eqA[t]; const d = 1 - eqA[t] / pk; ddArr[t] = d; if (d > mdd) mdd = d;
+    if (t > 0) rets.push(eqA[t] / eqA[t - 1] - 1);
+  }
+  let mr = 0; for (const x of rets) mr += x; mr /= rets.length;
+  let vr = 0; for (const x of rets) vr += (x - mr) * (x - mr); vr /= Math.max(1, rets.length - 1);
+  const sharpe = vr > 0 ? mr / Math.sqrt(vr) * Math.sqrt(DAYS) : 0;
+  let minM = 1; for (let t = 0; t <= N; t++) if (o.m[t] < minM) minM = o.m[t];
+  o.dd = ddArr;
+  o.stats = { E0, final: eqA[N], ret: eqA[N] / E0 - 1, sharpe, mdd, r1, r2, r3, flush, tipN, trims, skimN, fees, borrow: borrowTot,
+              wipedEver, wipeStep, wipeCount, shortAliveEnd: Ns > 0, shortEqEnd: SE(), minM, resid: maxResid, haltedEnd: halted,
+              finalL: L, finalR: R };
+  return o;
+}
+
+/* ---------- parameters / UI ---------- */
+const OU_SPEC = [
+  { k: "theta",    label: "theta /day",     min: 0.0005, max: 0.1,  step: 0.0005, dp: 5 },
+  { k: "muUSD",    label: "mu  exp(mu) USD", min: 5000,   max: 1e6,  log: true, dp: 2 },
+  { k: "sigmaAnn", label: "sigma annual",   min: 0.05,   max: 3.0,  step: 0.005, dp: 4 },
+  { k: "S0",       label: "S0 USD",         min: 5000,   max: 1e6,  log: true, dp: 2 },
+  { k: "N",        label: "N steps (days)", min: 50,     max: 1000, step: 1, dp: 0 },
+  { k: "seed",     label: "seed",           min: 1,      max: 99999, step: 1, dp: 0 }
+];
+const ST_SPEC = [
+  { k: "long",      label: "long $",        min: 0, max: 5000, step: 50, dp: 0 },
+  { k: "short",     label: "short collat $", min: 0, max: 5000, step: 50, dp: 0 },
+  { k: "reserve",   label: "reserve $",     min: 0, max: 5000, step: 50, dp: 0 },
+  { k: "skimBps",   label: "skim bps",      min: 0, max: 200,  step: 1,  dp: 1 },
+  { k: "skimSplit", label: "skim to reserve", min: 0, max: 1,  step: 0.05, dp: 2 },
+  { k: "fee",       label: "fee bps/side",  min: 0, max: 50,   step: 0.5, dp: 1 },
+  { k: "slip",      label: "slippage bps",  min: 0, max: 50,   step: 0.5, dp: 1 },
+  { k: "borrow",    label: "borrow APR",    min: 0, max: 0.5,  step: 0.005, dp: 3 },
+  { k: "tipFloor",  label: "TIP floor %",   min: 50, max: 100, step: 1, dp: 0 }
+];
+const TOGGLES = ["cone", "elastic", "velocity", "steep", "harvester", "overlay", "tip"];
+const FIT = fitOU(BTC_CLOSES);
+const STRAT_DEF = { long: 1000, short: 500, reserve: 500, skimBps: 50, skimSplit: 0.5, fee: 10, slip: 5, borrow: 0.05, tipFloor: 80,
+  cone: true, elastic: true, velocity: true, steep: true, harvester: true, overlay: true, tip: true, crashPrimary: 0.3 };
+const p = Object.assign({}, STRAT_DEF, { theta: FIT.theta, muUSD: FIT.expMu, sigmaAnn: FIT.sigA, S0: FIT.S0, N: 365, seed: 42 });
+const inputs = {};
+
+function fmtN(v, dp) { return Number(v).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: dp }); }
+function buildControls(spec, host) {
+  for (const s of spec) {
+    const row = document.createElement("div"); row.className = "row";
+    const lab = document.createElement("label"); lab.textContent = s.label;
+    const rg = document.createElement("input"); rg.type = "range";
+    const nm = document.createElement("input"); nm.type = "number"; nm.step = "any";
+    if (s.log) { rg.min = Math.log(s.min); rg.max = Math.log(s.max); rg.step = 0.001; }
+    else { rg.min = s.min; rg.max = s.max; rg.step = s.step; }
+    row.appendChild(lab); row.appendChild(rg); row.appendChild(nm); host.appendChild(row);
+    inputs[s.k] = { rg, nm, s };
+    rg.addEventListener("input", () => {
+      let v = s.log ? Math.exp(parseFloat(rg.value)) : parseFloat(rg.value);
+      if (s.k === "N" || s.k === "seed") v = Math.round(v);
+      p[s.k] = v; syncInputs(s.k, "rg"); schedule();
+    });
+    nm.addEventListener("input", () => {
+      let v = parseFloat(nm.value); if (!isFinite(v)) return;
+      if (s.k === "N") v = Math.min(1000, Math.max(50, Math.round(v)));
+      if (s.k === "seed") v = Math.max(1, Math.round(v));
+      if ((s.k === "theta" || s.k === "sigmaAnn" || s.k === "muUSD" || s.k === "S0") && v <= 0) return;
+      if (s.k === "skimSplit") v = Math.min(1, Math.max(0, v));
+      p[s.k] = v; syncInputs(s.k, "nm"); schedule();
+    });
+  }
+}
+function syncInputs(k, src) {
+  const { rg, nm, s } = inputs[k], v = p[k];
+  if (src !== "rg") { const x = s.log ? Math.log(Math.min(s.max, Math.max(s.min, v))) : Math.min(s.max, Math.max(s.min, v)); rg.value = x; }
+  if (src !== "nm") nm.value = (s.k === "N" || s.k === "seed") ? String(v) : String(+Number(v).toFixed(s.dp + 2));
+}
+function syncAll() {
+  for (const k in inputs) syncInputs(k);
+  for (const t of TOGGLES) document.getElementById("t_" + t).checked = !!p[t];
+  document.querySelectorAll('input[name=crash]').forEach(r => { r.checked = (parseFloat(r.value) === p.crashPrimary); });
+}
+function fitText() {
+  const f = FIT;
+  document.getElementById("fit").innerHTML =
+    "<b>BTC OU fit</b> (client-side, " + f.n + " closes, " + BTC_FIRST + " .. " + BTC_LAST + ", dt = 1 day)<br>" +
+    "raw OLS phi = <b class=mono>" + f.phi.toFixed(6) + "</b>, raw theta = <b class=mono>" + (isFinite(f.thetaRaw) ? f.thetaRaw.toFixed(6) : "n/a") + "</b>/day" +
+    (f.floored ? " &rarr; <b>floored</b>: theta default = " + THETA_FLOOR + "/day (phi &ge; 1 or implied theta below floor); mu = mean log-price" : " (used as is)") + "<br>" +
+    "theta = <b class=mono>" + f.theta.toFixed(6) + "</b>/day (" + (f.theta * DAYS).toFixed(3) + "/yr), half-life <b class=mono>" + f.halfLife.toFixed(1) + "</b> d<br>" +
+    "mu = <b class=mono>" + f.mu.toFixed(6) + "</b> log, exp(mu) = <b class=mono>$" + fmtN(f.expMu, 2) + "</b><br>" +
+    "sigma = <b class=mono>" + f.sigD.toFixed(6) + "</b>/day (" + (f.sigA * 100).toFixed(2) + "% annual)<br>" +
+    "S0 = last close = <b class=mono>$" + fmtN(f.S0, 2) + "</b>";
+}
+function resetFit() {
+  p.theta = FIT.theta; p.muUSD = FIT.expMu; p.sigmaAnn = FIT.sigA; p.S0 = FIT.S0; p.N = 365; p.seed = 42; syncAll(); schedule();
+}
+function resetStrat() { for (const k in STRAT_DEF) p[k] = STRAT_DEF[k]; syncAll(); schedule(); }
+
+/* ---------- charting ---------- */
+let hoverT = -1, cur = null;
+const COL = { g: "#3fb950", r: "#f85149", b: "#58a6ff", o: "#e3a008", p: "#bc8cff", m: "#8b95a7", grid: "#232a36" };
+function setup(cv) {
+  if (!cv._h) cv._h = parseInt(cv.getAttribute("height"), 10);
+  cv.style.height = cv._h + "px";
+  const dpr = window.devicePixelRatio || 1, wCss = cv.clientWidth || 800, hCss = cv._h;
+  cv.width = Math.round(wCss * dpr); cv.height = Math.round(hCss * dpr);
+  const g = cv.getContext("2d"); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, wCss, hCss);
+  return { g, w: wCss, h: hCss };
+}
+function niceFmt(v) {
+  const a = Math.abs(v);
+  if (a >= 1e6) return (v / 1e6).toFixed(2) + "M";
+  if (a >= 1e4) return (v / 1e3).toFixed(0) + "k";
+  if (a >= 1e3) return (v / 1e3).toFixed(1) + "k";
+  if (a >= 10) return v.toFixed(0);
+  return v.toFixed(2);
+}
+function drawChart(id, N, cfg) {
+  const cv = document.getElementById(id), { g, w, h } = setup(cv);
+  const ml = 54, mr = 8, mt = 6, mb = 18, pw = w - ml - mr, ph = h - mt - mb;
+  let lo = Infinity, hi = -Infinity;
+  const tr = cfg.log ? Math.log : (x => x);
+  for (const s of cfg.series) for (let t = 0; t <= N; t++) { const v = s.y[t]; if (isFinite(v)) { const q = tr(v); if (q < lo) lo = q; if (q > hi) hi = q; } }
+  if (cfg.zero) { lo = Math.min(lo, 0); }
+  if (cfg.min !== undefined) lo = Math.min(lo, tr(cfg.min));
+  if (cfg.max !== undefined) hi = Math.max(hi, tr(cfg.max));
+  if (!(hi > lo)) { hi = lo + 1; }
+  const pad = (hi - lo) * 0.04; if (!cfg.noPad) { lo -= pad; hi += pad; }
+  const X = t => ml + pw * t / N, Y = v => mt + ph * (1 - (tr(v) - lo) / (hi - lo));
+  g.font = "10px ui-monospace,Consolas,monospace"; g.fillStyle = COL.m; g.strokeStyle = COL.grid; g.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const q = lo + (hi - lo) * i / 4, v = cfg.log ? Math.exp(q) : q, y = mt + ph * (1 - i / 4);
+    g.beginPath(); g.moveTo(ml, y); g.lineTo(w - mr, y); g.stroke();
+    g.textAlign = "right"; g.fillText(cfg.fmt ? cfg.fmt(v) : niceFmt(v), ml - 4, y + 3);
+  }
+  g.textAlign = "center";
+  for (let i = 0; i <= 5; i++) { const t = Math.round(N * i / 5); g.fillText("d" + t, X(t), h - 4); }
+  if (cfg.fills) for (const f of cfg.fills) {
+    g.beginPath(); g.moveTo(X(0), Y(f.top[0]));
+    for (let t = 1; t <= N; t++) g.lineTo(X(t), Y(f.top[t]));
+    for (let t = N; t >= 0; t--) g.lineTo(X(t), Y(f.bot[t]));
+    g.closePath(); g.fillStyle = f.color; g.fill();
+  }
+  for (const s of cfg.series) {
+    g.beginPath(); g.strokeStyle = s.color; g.lineWidth = s.w || 1.4; g.setLineDash(s.dash || []);
+    for (let t = 0; t <= N; t++) { const x = X(t), y = Y(s.y[t]); if (t === 0) g.moveTo(x, y); else g.lineTo(x, y); }
+    g.stroke(); g.setLineDash([]);
+  }
+  if (cfg.hlines) for (const l of cfg.hlines) {
+    g.beginPath(); g.strokeStyle = l.color; g.setLineDash([5, 4]); g.lineWidth = 1;
+    g.moveTo(ml, Y(l.v)); g.lineTo(w - mr, Y(l.v)); g.stroke(); g.setLineDash([]);
+  }
+  if (cfg.marks) for (const mk of cfg.marks) for (const t of mk.ts) {
+    const x = X(t), y = Y(mk.y[t]);
+    g.fillStyle = mk.color; g.strokeStyle = mk.color; g.lineWidth = 2; g.beginPath();
+    if (mk.shape === "tri") { g.moveTo(x - 5, y - 9); g.lineTo(x + 5, y - 9); g.lineTo(x, y - 1); g.closePath(); g.fill(); }
+    else if (mk.shape === "dia") { g.moveTo(x, y - 9); g.lineTo(x + 4, y - 5); g.lineTo(x, y - 1); g.lineTo(x - 4, y - 5); g.closePath(); g.fill(); }
+    else { g.moveTo(x - 4, y - 4); g.lineTo(x + 4, y + 4); g.moveTo(x + 4, y - 4); g.lineTo(x - 4, y + 4); g.stroke(); }
+  }
+  if (hoverT >= 0 && hoverT <= N) { g.strokeStyle = "#ffffff55"; g.lineWidth = 1; g.beginPath(); g.moveTo(X(hoverT), mt); g.lineTo(X(hoverT), mt + ph); g.stroke(); }
+  cv._geom = { ml, pw, N };
+}
+function stackSeries(a, b, c) { const n = a.length, ab = new Float64Array(n), abc = new Float64Array(n); for (let i = 0; i < n; i++) { ab[i] = a[i] + b[i]; abc[i] = ab[i] + c[i]; } return { ab, abc }; }
+
+function drawAll() {
+  if (!cur) return;
+  const { S, N, runs, bh, prim } = cur, pr = runs[prim];
+  const zero = new Float64Array(N + 1);
+  const cone = p.cone;
+  const hi = new Float64Array(N + 1), lo = new Float64Array(N + 1);
+  for (let t = 0; t <= N; t++) { hi[t] = Math.exp(pr.anchor[t] + pr.w[t]); lo[t] = Math.exp(pr.anchor[t] - pr.w[t]); }
+  const priceSeries = [{ y: S, color: COL.b, w: 1.6 }];
+  if (cone) priceSeries.push({ y: hi, color: COL.m, w: 1, dash: [3, 3] }, { y: lo, color: COL.m, w: 1, dash: [3, 3] },
+    { y: pr.Phi, color: COL.o, w: 1, dash: [6, 3] }, { y: pr.Plo, color: COL.o, w: 1, dash: [6, 3] },
+    { y: Float64Array.from(pr.anchor, Math.exp), color: COL.p, w: 1 });
+  drawChart("c_price", N, { series: priceSeries, log: true, marks: [
+      { ts: pr.mark3, y: S, color: COL.r, shape: "tri" }, { ts: pr.markFlush, y: S, color: COL.o, shape: "dia" }, { ts: pr.markTip, y: S, color: "#ff7b72", shape: "x" }],
+    fmt: v => "$" + niceFmt(v) });
+  const tipOn = p.tip, e30 = runs["0.3|" + tipOn].eq, e50 = runs["0.5|" + tipOn].eq;
+  const E0 = pr.stats.E0;
+  drawChart("c_eq", N, { series: [{ y: bh.eq, color: COL.m, w: 1.2 }, { y: e50, color: COL.r }, { y: e30, color: COL.g }],
+    hlines: tipOn ? [{ v: p.tipFloor / 100 * E0, color: COL.o }] : [], min: p.tipFloor / 100 * E0 * 0.98, fmt: v => "$" + niceFmt(v) });
+  drawChart("c_dd", N, { series: [{ y: bh.dd, color: COL.m, w: 1.2 }, { y: runs["0.5|" + tipOn].dd, color: COL.r }, { y: runs["0.3|" + tipOn].dd, color: COL.g }],
+    zero: true, min: 0, fmt: v => (v * 100).toFixed(0) + "%" });
+  drawChart("c_m", N, { series: [{ y: pr.m, color: COL.p, w: 1.6 }], min: 0.2, max: 1.02, noPad: true, fmt: v => v.toFixed(2) });
+  const st = stackSeries(pr.L, pr.SE, pr.R);
+  drawChart("c_bk", N, { series: [{ y: st.abc, color: COL.g, w: 1 }, { y: st.ab, color: COL.r, w: 1 }, { y: pr.L, color: COL.b, w: 1 }],
+    fills: [{ top: pr.L, bot: zero, color: "#58a6ff44" }, { top: st.ab, bot: pr.L, color: "#f8514944" }, { top: st.abc, bot: st.ab, color: "#3fb95044" }],
+    zero: true, min: 0, fmt: v => "$" + niceFmt(v) });
+}
+
+function usd(v) { return "$" + v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function pct(v) { return (v * 100).toFixed(2) + "%"; }
+function cls(v) { return v >= 0 ? "pos" : "neg"; }
+function buyHold(S, E0) {
+  const N = S.length - 1, eq = new Float64Array(N + 1), dd = new Float64Array(N + 1); let pk = E0;
+  for (let t = 0; t <= N; t++) { eq[t] = E0 * S[t] / S[0]; if (eq[t] > pk) pk = eq[t]; dd[t] = 1 - eq[t] / pk; }
+  const rets = []; for (let t = 1; t <= N; t++) rets.push(eq[t] / eq[t - 1] - 1);
+  let mr = 0; for (const x of rets) mr += x; mr /= rets.length;
+  let vr = 0; for (const x of rets) vr += (x - mr) * (x - mr); vr /= Math.max(1, rets.length - 1);
+  let mdd = 0; for (let t = 0; t <= N; t++) if (dd[t] > mdd) mdd = dd[t];
+  return { eq, dd, stats: { final: eq[N], ret: eq[N] / E0 - 1, sharpe: vr > 0 ? mr / Math.sqrt(vr) * Math.sqrt(DAYS) : 0, mdd } };
+}
+
+function renderReadouts() {
+  const { runs, prim, bh, S, N } = cur, s = runs[prim].stats;
+  const card = (k, v, c) => '<div class="card"><div class="k">' + k + '</div><div class="v ' + (c || "") + '">' + v + "</div></div>";
+  const status = s.wipedEver ? ("WIPED d" + s.wipeStep + (s.wipeCount > 1 ? " (x" + s.wipeCount + ")" : "")) : (s.shortAliveEnd ? "alive" : "flat");
+  document.getElementById("cards").innerHTML =
+    card("Final equity (" + (p.crashPrimary * 100) + "% / TIP " + (p.tip ? "ON" : "OFF") + ")", usd(s.final), cls(s.ret)) +
+    card("Return", pct(s.ret), cls(s.ret)) + card("Sharpe (daily, ann.)", s.sharpe.toFixed(3)) +
+    card("Max drawdown", pct(s.mdd), "neg") +
+    card("Rule 1 / 2 / 3", s.r1 + " / " + s.r2 + " / " + s.r3) + card("Flush harvests", String(s.flush)) +
+    card("Short status", status, s.wipedEver ? "neg" : "pos") + card("Short survival trims", String(s.trims)) +
+    card("TIP activations", String(s.tipN)) + card("Fees + slip paid", usd(s.fees)) + card("Borrow paid", usd(s.borrow)) +
+    card("Min exposure m", s.minM.toFixed(3)) + card("Buy & hold", usd(bh.stats.final), cls(bh.stats.ret)) +
+    card("Ledger residual (max)", s.resid.toExponential(2)) + card("S_N", S[N].toPrecision(17));
+  const rows = [];
+  const hdr = "<tr><th>Run (same OU path)</th><th>Final $</th><th>Return</th><th>Sharpe</th><th>MaxDD</th><th>R1</th><th>R2</th><th>R3</th><th>Flush</th><th>TIP</th><th>Short</th><th>Fees</th><th>Borrow</th><th>min m</th></tr>";
+  for (const cr of [0.3, 0.5]) for (const tp of [false, true]) {
+    const q = runs[cr + "|" + tp].stats;
+    const stt = q.wipedEver ? "wiped d" + q.wipeStep : (q.shortAliveEnd ? "alive" : "flat");
+    const hl = (cr === p.crashPrimary && tp === p.tip) ? ' style="background:#1f2a3a"' : "";
+    rows.push("<tr" + hl + "><td>" + (cr * 100) + "% crash, TIP " + (tp ? "ON" : "OFF") + "</td><td>" + usd(q.final) + '</td><td class="' + cls(q.ret) + '">' + pct(q.ret) +
+      "</td><td>" + q.sharpe.toFixed(2) + "</td><td>" + pct(q.mdd) + "</td><td>" + q.r1 + "</td><td>" + q.r2 + "</td><td>" + q.r3 + "</td><td>" + q.flush + "</td><td>" + q.tipN +
+      "</td><td>" + stt + "</td><td>" + usd(q.fees) + "</td><td>" + usd(q.borrow) + "</td><td>" + q.minM.toFixed(2) + "</td></tr>");
+  }
+  const b = bh.stats;
+  rows.push("<tr><td>Buy & hold (all-in long)</td><td>" + usd(b.final) + '</td><td class="' + cls(b.ret) + '">' + pct(b.ret) + "</td><td>" + b.sharpe.toFixed(2) + "</td><td>" + pct(b.mdd) + "</td><td colspan=9></td></tr>");
+  document.getElementById("cmp").innerHTML = hdr + rows.join("");
+  let sum = 0; for (let t = 0; t <= N; t++) sum += S[t];
+  document.getElementById("foot").textContent = "Path check (compare with any other implementation): N=" + N + ", seed=" + p.seed + ", S_0=" + S[0].toPrecision(17) + ", S_N=" + S[N].toPrecision(17) + ", sum(S)=" + sum.toPrecision(17) + ". " +
+    "Skim: 1% off the running trough triggers; skim = base bps x (1+min(3,v_up)) when velocity is on. Right side of M is open: skim only, no cap, full refill on pullbacks. Overlay trims only on decay steps (m falling) and never while m = 1. TIP fires only below floor.";
+  document.getElementById("hdrinfo").textContent = "OU theta=" + p.theta.toPrecision(4) + "/d, exp(mu)=$" + fmtN(p.muUSD, 0) + ", sigma=" + (p.sigmaAnn * 100).toFixed(1) + "% ann., S0=$" + fmtN(p.S0, 0) + ", N=" + N + ", seed=" + p.seed;
+}
+
+let pending = false;
+function schedule() { if (pending) return; pending = true; requestAnimationFrame(recompute); }
+function recompute() {
+  pending = false;
+  const t0 = performance.now();
+  try {
+    document.getElementById("err").style.display = "none";
+    const N = Math.max(50, Math.min(1000, Math.round(p.N)));
+    const S = genPath(p.theta, Math.log(p.muUSD), p.sigmaAnn, p.S0, N, p.seed);
+    const runs = {};
+    for (const cr of [0.3, 0.5]) for (const tp of [false, true]) runs[cr + "|" + tp] = simulate(S, p, cr, tp);
+    cur = { S, N, runs, prim: p.crashPrimary + "|" + p.tip, bh: buyHold(S, p.long + p.short + p.reserve) };
+    renderReadouts(); drawAll();
+    document.getElementById("hdrinfo").textContent += "  |  update " + (performance.now() - t0).toFixed(1) + " ms";
+  } catch (e) {
+    const el = document.getElementById("err"); el.style.display = "block"; el.textContent = "Error: " + e.message;
+  }
+}
+
+function init() {
+  buildControls(OU_SPEC, document.getElementById("ouctl"));
+  buildControls(ST_SPEC, document.getElementById("stctl"));
+  for (const t of TOGGLES) document.getElementById("t_" + t).addEventListener("change", e => { p[t] = e.target.checked; schedule(); });
+  document.querySelectorAll('input[name=crash]').forEach(r => r.addEventListener("change", e => { if (e.target.checked) { p.crashPrimary = parseFloat(e.target.value); schedule(); } }));
+  document.getElementById("btnFit").addEventListener("click", resetFit);
+  document.getElementById("btnDef").addEventListener("click", resetStrat);
+  fitText(); syncAll();
+  for (const id of ["c_price", "c_eq", "c_dd", "c_m", "c_bk"]) {
+    const cv = document.getElementById(id);
+    cv.addEventListener("mousemove", e => {
+      if (!cur || !cv._geom) return;
+      const rc = cv.getBoundingClientRect(), g = cv._geom, t = Math.round((e.clientX - rc.left - g.ml) / g.pw * g.N);
+      hoverT = Math.max(0, Math.min(g.N, t)); hoverInfo(); drawAll();
+    });
+    cv.addEventListener("mouseleave", () => { hoverT = -1; document.getElementById("hover").textContent = ""; drawAll(); });
+  }
+  window.addEventListener("resize", () => drawAll());
+  recompute();
+}
+function hoverInfo() {
+  const { S, runs, prim, bh } = cur, t = hoverT, r = runs[prim];
+  document.getElementById("hover").textContent = "d" + t + "  S=" + S[t].toFixed(2) + "  eq30=" + runs["0.3|" + p.tip].eq[t].toFixed(2) + "  eq50=" + runs["0.5|" + p.tip].eq[t].toFixed(2) +
+    "  B&H=" + bh.eq[t].toFixed(2) + "  m=" + r.m[t].toFixed(3) + "  L=" + r.L[t].toFixed(1) + " S=" + r.SE[t].toFixed(1) + " R=" + r.R[t].toFixed(1) +
+    "  Phi=" + r.Phi[t].toFixed(0) + " Plo=" + r.Plo[t].toFixed(0);
+}
+window.addEventListener("error", e => { const el = document.getElementById("err"); el.style.display = "block"; el.textContent = "Error: " + e.message; });
+init();
+</script>
+</body>
+</html>
