@@ -51,6 +51,10 @@ th:first-child,td:first-child{text-align:left}
 #hover{font:12px ui-monospace,Consolas,monospace;color:var(--tx);min-height:18px;padding:2px 4px}
 #err{color:var(--r);padding:6px 12px;display:none;overflow-wrap:anywhere;word-break:break-word}
 .note{color:var(--mut);font-size:11px;margin:4px 0;overflow-wrap:anywhere;word-break:break-word}
+#btnOpt{width:100%;min-height:44px;height:44px;margin-top:6px;background:#1f6feb;border-color:#388bfd;color:#fff;font-weight:600;white-space:normal;line-height:1.2}
+#btnOpt:hover{background:#388bfd}
+#btnOpt.running{background:#9e2b25;border-color:#f85149}
+#optStatus{font:12px/1.45 ui-monospace,Consolas,monospace;color:var(--tx);overflow-wrap:anywhere;word-break:break-word;min-width:0;max-width:100%;white-space:pre-wrap;background:#0b0f14;border:1px solid var(--line);border-radius:6px;padding:6px 8px;margin-top:6px}
 @media (max-width:900px){
   #wrap{flex-direction:column}
   #side{width:100%;flex:none;height:auto;max-height:none;position:static;border-right:none;border-bottom:1px solid var(--line);overflow-y:visible}
@@ -91,6 +95,14 @@ th:first-child,td:first-child{text-align:left}
       <div class="crash-opts"><label class="tg crash"><input type="radio" name="crash" value="0.3" checked>30%</label>
       <label class="tg crash"><input type="radio" name="crash" value="0.5">50%</label></div></div>
     <div class="note">Both 30% and 50% are always run and overlaid. "Primary" drives the price markers, exposure, bucket charts and the readout cards.</div>
+  </fieldset>
+  <fieldset><legend>Strategy shape (annealable)</legend>
+    <div id="ancctl"></div>
+    <div class="note">Peak placement and saddle width shape the cone and the Elastic M dip; the weights scale the velocity skim and steepness refill; short leverage applies when the harvester is on; overlay slopes set the profitability exposure decay and recovery. Defaults reproduce the original behavior.</div>
+  </fieldset>
+  <fieldset><legend>Optimizer</legend>
+    <button id="btnOpt" type="button">Optimize (Simulated Annealing)</button>
+    <div id="optStatus" aria-live="polite">Idle. Anneals the 11 strategy parameters above (crash 30/50, skim bps and split, TIP floor, peak placement, saddle width, velocity and steepness weights, short leverage, overlay decay and recovery). OU parameters, buckets, costs and layer toggles stay fixed. Objective = OOS Sharpe (second half of the path) - 0.05 x annualized turnover.</div>
   </fieldset>
   <fieldset><legend>Layers</legend>
     <label class="tg"><input type="checkbox" id="t_cone" checked>EWMA shrink-wrapped cone (display + feeds Elastic M)</label>
@@ -177,7 +189,7 @@ function genPath(theta, mu, sigmaAnn, S0, N, seed) {
 function simulate(S, p, crash, tipOn) {
   const N = S.length - 1, c = (p.fee + p.slip) / 1e4, lam = 0.94, tEffMax = 1 / (1 - lam);
   const E0 = p.long + p.short + p.reserve, floorEq = p.tipFloor / 100 * E0, shortCfg = p.short;
-  const sf = p.harvester ? 0.5 : 1.0;
+  const sf = p.harvester ? p.shortLev : 1.0;
   const o = { eq: new Float64Array(N + 1), L: new Float64Array(N + 1), SE: new Float64Array(N + 1), R: new Float64Array(N + 1),
               m: new Float64Array(N + 1), anchor: new Float64Array(N + 1), w: new Float64Array(N + 1),
               Phi: new Float64Array(N + 1), Plo: new Float64Array(N + 1),
@@ -185,7 +197,7 @@ function simulate(S, p, crash, tipOn) {
   let L = p.long, R = p.reserve, Cb = p.short, Pe = S[0], Ns = Cb > 0 ? sf * Cb : 0, tf = 1;
   let px = S[0], fees = 0, borrowTot = 0, m = 1, mPrev = 1, eqPeak = E0, halted = false;
   let Lref = L, peakS = S[0], refP = S[0], r1 = 0, r2 = 0, r3 = 0, flush = 0, tipN = 0, trims = 0, skimN = 0;
-  let wipedEver = false, wipeStep = -1, wipeCount = 0, maxResid = 0;
+  let wipedEver = false, wipeStep = -1, wipeCount = 0, maxResid = 0, tradedVol = 0;
   let mean = 0, varr = Math.pow(p.sigmaAnn / Math.sqrt(DAYS), 2), anchor = Math.log(S[0]), Eext = 0;
 
   const U = () => Ns > 0 ? Ns * (Pe - px) / Pe : 0;
@@ -195,13 +207,13 @@ function simulate(S, p, crash, tipOn) {
   };
   const shortResize = (newNs) => {
     if (newNs < 0) newNs = 0;
-    if (Ns <= 0) { if (newNs > 0) { Ns = newNs; Pe = px; const f = newNs * c; Cb -= f; fees += f; } return; }
+    if (Ns <= 0) { if (newNs > 0) { Ns = newNs; Pe = px; const f = newNs * c; Cb -= f; fees += f; tradedVol += newNs; } return; }
     if (newNs < Ns) {
       const cut = Ns - newNs, real = U() * (cut / Ns);
-      Cb += real; const f = cut * c; Cb -= f; fees += f; Ns = newNs; if (Ns <= 1e-12) Ns = 0;
+      Cb += real; const f = cut * c; Cb -= f; fees += f; tradedVol += cut; Ns = newNs; if (Ns <= 1e-12) Ns = 0;
     } else if (newNs > Ns) {
       const add = newNs - Ns, u = U();
-      Pe = px / (1 - u / newNs); Ns = newNs; const f = add * c; Cb -= f; fees += f;
+      Pe = px / (1 - u / newNs); Ns = newNs; const f = add * c; Cb -= f; fees += f; tradedVol += add;
     }
   };
   const nsFull = () => sf * Cb;
@@ -210,7 +222,7 @@ function simulate(S, p, crash, tipOn) {
     const se = SE();
     o.L[t] = L; o.R[t] = R; o.SE[t] = se; o.eq[t] = L + R + se; o.m[t] = m;
   };
-  const coneRec = (t, w) => { o.anchor[t] = anchor; o.w[t] = w; o.Phi[t] = Math.exp(anchor + 0.5 * w); o.Plo[t] = Math.exp(anchor - 0.5 * w); };
+  const coneRec = (t, w) => { o.anchor[t] = anchor; o.w[t] = w; o.Phi[t] = Math.exp(anchor + p.peakPlace * w); o.Plo[t] = Math.exp(anchor - p.peakPlace * w); };
   coneRec(0, Math.sqrt(varr)); setRec(0);
 
   for (let t = 1; t <= N; t++) {
@@ -242,26 +254,26 @@ function simulate(S, p, crash, tipOn) {
     if (eq > eqPeak) eqPeak = eq;
     if (p.overlay) {
       const dd = (eqPeak - eq) / eqPeak, tgt = Math.max(0.25, 1 - 2 * dd);
-      m += (tgt < m ? 0.25 : 0.08) * (tgt - m);
+      m += (tgt < m ? p.decaySlope : p.recovSlope) * (tgt - m);
       if (m > 1 - 1e-9) m = 1;
     } else m = 1;
     if (m < mPrev - 1e-12) {                       // decay step: shrink long and short proportionally
       const tl = m * Lref;
-      if (L > tl) { const sell = L - tl, f = sell * c; L -= sell; R += sell - f; fees += f; }
+      if (L > tl) { const sell = L - tl, f = sell * c; L -= sell; R += sell - f; fees += f; tradedVol += sell; }
       if (Ns > 0) { const tn = tf * m * nsFull(); if (Ns > tn) shortResize(tn); }
     } else if (m > mPrev + 1e-12 && !halted) {     // recovery step: grow back toward m * reference
       const need = m * Lref - L;
-      if (need > 0 && R > 0) { const B = Math.min(R, need), f = B * c; R -= B; L += B - f; fees += f; }
+      if (need > 0 && R > 0) { const B = Math.min(R, need), f = B * c; R -= B; L += B - f; fees += f; tradedVol += B; }
       if (Ns > 0 && tf === 1) { const tn = m * nsFull(); if (tn > Ns) shortResize(tn); }
     }
     wipeCheck(t);
     /* one-sided TIP floor breaker: fires only below the floor, never touches long on the way up */
     if (tipOn) {
       if (!halted && eq < floorEq) {
-        const se = SE(), fc = Ns * c; fees += fc;
+        const se = SE(), fc = Ns * c; fees += fc; tradedVol += Ns;
         const cash = R + Math.max(0, se - fc);
         Ns = 0; Cb = 0; R = 0; tf = 1;
-        const f = cash * c; fees += f; L += cash - f; Lref = L;
+        const f = cash * c; fees += f; tradedVol += cash; L += cash - f; Lref = L;
         halted = true; tipN++; o.markTip.push(t);
       } else if (halted && eq >= floorEq) halted = false;
     }
@@ -272,10 +284,10 @@ function simulate(S, p, crash, tipOn) {
     const down = px < pv, dd = 1 - px / peakS;
     let fired3 = false;
     const harvest = (u, newNs) => {
-      const cc = Ns * c; Cb -= cc; fees += cc;
-      const f = u * c; L += u - f; fees += f;
+      const cc = Ns * c; Cb -= cc; fees += cc; tradedVol += Ns;
+      const f = u * c; L += u - f; fees += f; tradedVol += u;
       Pe = px; Ns = Math.max(0, newNs);
-      if (Ns > 0) { const fo = Ns * c; Cb -= fo; fees += fo; }
+      if (Ns > 0) { const fo = Ns * c; Cb -= fo; fees += fo; tradedVol += Ns; }
       if (Cb <= 0) { Ns = 0; Cb = 0; }
     };
     if (down && dd >= crash - 1e-12) {
@@ -290,12 +302,12 @@ function simulate(S, p, crash, tipOn) {
       if (p.elastic && p.cone && px < Plo) {
         const lP = Math.log(Plo), lC = Math.log(peakS * (1 - crash)), span = lP - lC;
         const x = span > 1e-12 ? Math.min(1, Math.max(0, (lP - Math.log(px)) / span)) : 1;
-        f = 1 - 0.5 * x;
+        f = 1 - p.saddleWidth * x;
       }
-      if (p.steep) f *= Math.min(1, 0.5 + 0.5 * vdn);
+      if (p.steep) f *= Math.min(1, (1 - p.steepWeight) + p.steepWeight * vdn);
       const target = (p.overlay ? m : 1) * Lref, need = Math.max(0, target - L);
       const B = Math.min(R, need) * f;
-      if (B > 1e-12) { const fe = B * c; R -= B; L += B - fe; fees += fe; r2++; }
+      if (B > 1e-12) { const fe = B * c; R -= B; L += B - fe; fees += fe; tradedVol += B; r2++; }
     }
     if (p.harvester && !fired3 && down && vdn >= 2.0 && Ns > 0) {
       const u = U();
@@ -305,9 +317,9 @@ function simulate(S, p, crash, tipOn) {
     if (px < refP) refP = px;
     else if (px >= refP * 1.01) {
       if (!halted) {
-        const bps = p.skimBps * (p.velocity ? 1 + Math.min(3, vup) : 1);
+        const bps = p.skimBps * (p.velocity ? 1 + Math.min(3, p.velWeight * vup) : 1);
         const amt = Math.min(L, L * bps / 1e4), fe = amt * c;
-        L -= amt; fees += fe; const net = amt - fe; Lref = L;
+        L -= amt; fees += fe; tradedVol += amt; const net = amt - fe; Lref = L;
         let toR = net * p.skimSplit, toS = net - toR;
         const room = Math.max(0, shortCfg - SE()), add = Math.min(toS, room);
         Cb += add; toR += toS - add; R += toR; r1++; skimN++;
@@ -331,11 +343,17 @@ function simulate(S, p, crash, tipOn) {
   let mr = 0; for (const x of rets) mr += x; mr /= rets.length;
   let vr = 0; for (const x of rets) vr += (x - mr) * (x - mr); vr /= Math.max(1, rets.length - 1);
   const sharpe = vr > 0 ? mr / Math.sqrt(vr) * Math.sqrt(DAYS) : 0;
+  const split = Math.floor(N / 2);
+  let oosSharpe = 0;
+  { const n2 = N - split; let s1 = 0, s2 = 0;
+    for (let t = split + 1; t <= N; t++) { const x = eqA[t] / eqA[t - 1] - 1; s1 += x; s2 += x * x; }
+    if (n2 > 0) { const mo = s1 / n2, vo = n2 > 1 ? Math.max(0, (s2 - n2 * mo * mo) / (n2 - 1)) : 0; oosSharpe = vo > 0 ? mo / Math.sqrt(vo) * Math.sqrt(DAYS) : 0; } }
+  const turnover = E0 > 0 ? tradedVol / E0 : 0, turnoverAnn = turnover * (DAYS / Math.max(1, N));
   let minM = 1; for (let t = 0; t <= N; t++) if (o.m[t] < minM) minM = o.m[t];
   o.dd = ddArr;
   o.stats = { E0, final: eqA[N], ret: eqA[N] / E0 - 1, sharpe, mdd, r1, r2, r3, flush, tipN, trims, skimN, fees, borrow: borrowTot,
               wipedEver, wipeStep, wipeCount, shortAliveEnd: Ns > 0, shortEqEnd: SE(), minM, resid: maxResid, haltedEnd: halted,
-              finalL: L, finalR: R };
+              finalL: L, finalR: R, oosSharpe, tradedVol, turnover, turnoverAnn };
   return o;
 }
 
@@ -359,10 +377,20 @@ const ST_SPEC = [
   { k: "borrow",    label: "borrow APR",    min: 0, max: 0.5,  step: 0.005, dp: 3 },
   { k: "tipFloor",  label: "TIP floor %",   min: 50, max: 100, step: 1, dp: 0 }
 ];
+const AN_SPEC = [
+  { k: "peakPlace",   label: "peak placement",      min: 0.1,  max: 1.0, step: 0.02, dp: 2, clamp: true },
+  { k: "saddleWidth", label: "saddle width",        min: 0.0,  max: 1.0, step: 0.02, dp: 2, clamp: true },
+  { k: "velWeight",   label: "velocity skim wt",    min: 0.0,  max: 3.0, step: 0.05, dp: 2, clamp: true },
+  { k: "steepWeight", label: "steepness refill wt", min: 0.0,  max: 1.0, step: 0.02, dp: 2, clamp: true },
+  { k: "shortLev",    label: "short leverage",      min: 0.1,  max: 2.0, step: 0.05, dp: 2, clamp: true },
+  { k: "decaySlope",  label: "overlay decay",       min: 0.02, max: 0.8, step: 0.01, dp: 2, clamp: true },
+  { k: "recovSlope",  label: "overlay recovery",    min: 0.01, max: 0.5, step: 0.01, dp: 2, clamp: true }
+];
 const TOGGLES = ["cone", "elastic", "velocity", "steep", "harvester", "overlay", "tip"];
 const FIT = fitOU(BTC_CLOSES);
 const STRAT_DEF = { long: 1000, short: 500, reserve: 500, skimBps: 50, skimSplit: 0.5, fee: 10, slip: 5, borrow: 0.05, tipFloor: 80,
-  cone: true, elastic: true, velocity: true, steep: true, harvester: true, overlay: true, tip: true, crashPrimary: 0.3 };
+  cone: true, elastic: true, velocity: true, steep: true, harvester: true, overlay: true, tip: true, crashPrimary: 0.3,
+  peakPlace: 0.5, saddleWidth: 0.5, velWeight: 1.0, steepWeight: 0.5, shortLev: 0.5, decaySlope: 0.25, recovSlope: 0.08 };
 const p = Object.assign({}, STRAT_DEF, { theta: FIT.theta, muUSD: FIT.expMu, sigmaAnn: FIT.sigA, S0: FIT.S0, N: 365, seed: 42 });
 const inputs = {};
 
@@ -387,7 +415,7 @@ function buildControls(spec, host) {
       if (s.k === "N") v = Math.min(1000, Math.max(50, Math.round(v)));
       if (s.k === "seed") v = Math.max(1, Math.round(v));
       if ((s.k === "theta" || s.k === "sigmaAnn" || s.k === "muUSD" || s.k === "S0") && v <= 0) return;
-      if (s.k === "skimSplit") v = Math.min(1, Math.max(0, v));
+      if (s.k === "skimSplit" || s.clamp) v = Math.min(s.max, Math.max(s.min, v));
       p[s.k] = v; syncInputs(s.k, "nm"); schedule();
     });
   }
@@ -561,6 +589,99 @@ function renderReadouts() {
   document.getElementById("hdrinfo").textContent = "OU theta=" + p.theta.toPrecision(4) + "/d, exp(mu)=$" + fmtN(p.muUSD, 0) + ", sigma=" + (p.sigmaAnn * 100).toFixed(1) + "% ann., S0=$" + fmtN(p.S0, 0) + ", N=" + N + ", seed=" + p.seed;
 }
 
+/* ---------- Simulated Annealing optimizer (strategy parameters only; OU params, buckets, costs, toggles stay fixed) ---------- */
+const TURNOVER_PENALTY = 0.05;
+const SA_PARAMS = [
+  { k: "skimBps",     lo: 5,    hi: 200,  q: 0.5 },
+  { k: "skimSplit",   lo: 0,    hi: 1,    q: 0.01 },
+  { k: "crashPrimary", discrete: [0.3, 0.5] },
+  { k: "tipFloor",    lo: 50,   hi: 98,   q: 0.5 },
+  { k: "peakPlace",   lo: 0.1,  hi: 1.0,  q: 0.01 },
+  { k: "saddleWidth", lo: 0.0,  hi: 1.0,  q: 0.01 },
+  { k: "velWeight",   lo: 0.0,  hi: 3.0,  q: 0.01 },
+  { k: "steepWeight", lo: 0.0,  hi: 1.0,  q: 0.01 },
+  { k: "shortLev",    lo: 0.1,  hi: 2.0,  q: 0.01 },
+  { k: "decaySlope",  lo: 0.02, hi: 0.8,  q: 0.01 },
+  { k: "recovSlope",  lo: 0.01, hi: 0.5,  q: 0.01 }
+];
+function saScore(S, cand) {
+  const st = simulate(S, cand, cand.crashPrimary, cand.tip).stats;
+  if (!isFinite(st.oosSharpe) || !isFinite(st.turnoverAnn) || !isFinite(st.final) || st.final <= 0)
+    return { score: -1e9, sharpe: st.oosSharpe, turnover: st.turnoverAnn };
+  return { score: st.oosSharpe - TURNOVER_PENALTY * st.turnoverAnn, sharpe: st.oosSharpe, turnover: st.turnoverAnn };
+}
+let opt = null;
+function setOptLock(lock) {
+  document.querySelectorAll("#side input, #side button").forEach(el => { if (el.id !== "btnOpt") el.disabled = lock; });
+}
+function toggleOptimize() {
+  if (opt && opt.running) { opt.cancel = true; return; }
+  const totalIter = 600, T0 = 1.0, Tmin = 0.005, CHUNK = 20;
+  const N = Math.max(50, Math.min(1000, Math.round(p.N)));
+  const S = genPath(p.theta, Math.log(p.muUSD), p.sigmaAnn, p.S0, N, p.seed);
+  const rnd = mulberry32((p.seed ^ 0x9E3779B9) >>> 0);
+  const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());
+  const clampQ = (d, v) => { v = Math.min(d.hi, Math.max(d.lo, v)); return Math.min(d.hi, Math.max(d.lo, Math.round(v / d.q) * d.q)); };
+  const base = Object.assign({}, p);
+  for (const d of SA_PARAMS) if (!d.discrete) base[d.k] = clampQ(d, base[d.k]);
+  if (base.crashPrimary !== 0.3 && base.crashPrimary !== 0.5) base.crashPrimary = 0.3;
+  let cur0 = Object.assign({}, base), curEv = saScore(S, cur0);
+  let bestParams = Object.assign({}, cur0), bestScore = curEv.score, bestSharpe = curEv.sharpe, bestTurnover = curEv.turnover;
+  let iter = 0, T = T0, acc = 0;
+  const el = document.getElementById("optStatus"), btn = document.getElementById("btnOpt");
+  opt = { running: true, cancel: false };
+  const me = opt;
+  btn.textContent = "Cancel optimization"; btn.classList.add("running"); setOptLock(true);
+  const f2 = (v) => isFinite(v) ? v.toFixed(3) : String(v);
+  const show = (head) => {
+    el.textContent = head + "\niteration " + iter + " / " + totalIter + "   temperature T = " + T.toFixed(4) + "   accepted " + acc +
+      "\nbest OOS Sharpe = " + f2(bestSharpe) + "   best objective = " + f2(bestScore) + "   best turnover(ann) = " + f2(bestTurnover) +
+      "\ncurrent objective = " + f2(curEv.score);
+  };
+  const finish = (cancelled) => {
+    me.running = false; btn.textContent = "Optimize (Simulated Annealing)"; btn.classList.remove("running"); setOptLock(false);
+    if (cancelled) { show("Cancelled. Parameters left unchanged."); return; }
+    for (const d of SA_PARAMS) p[d.k] = bestParams[d.k];
+    syncAll(); recompute();
+    el.textContent = "Done. Best parameters applied to all sliders; KPIs and charts refreshed.\niterations " + iter + " / " + totalIter + "   final T = " + T.toFixed(4) + "   accepted " + acc +
+      "\nbest OOS Sharpe = " + f2(bestSharpe) + "   turnover (ann., x equity) = " + f2(bestTurnover) + "   objective = " + f2(bestScore) +
+      "   (objective = OOS Sharpe - " + TURNOVER_PENALTY + " x turnover)\n" +
+      SA_PARAMS.map(d => d.k + "=" + (d.discrete ? Math.round(bestParams[d.k] * 100) + "%" : +bestParams[d.k].toFixed(3))).join("  ");
+  };
+  function step() {
+    if (me.cancel) { finish(true); return; }
+    try {
+      const end = Math.min(totalIter, iter + CHUNK);
+      for (; iter < end; iter++) {
+        T = T0 * Math.pow(Tmin / T0, iter / totalIter);
+        const scale = Math.sqrt(T / T0), cand = Object.assign({}, cur0);
+        const nPick = 1 + Math.floor(rnd() * 3), picked = [];
+        while (picked.length < nPick) { const i = Math.floor(rnd() * SA_PARAMS.length); if (picked.indexOf(i) < 0) picked.push(i); }
+        for (const i of picked) {
+          const d = SA_PARAMS[i];
+          if (d.discrete) { if (rnd() < 0.25) cand[d.k] = cand[d.k] === 0.3 ? 0.5 : 0.3; }
+          else if (rnd() < 0.2) cand[d.k] = clampQ(d, d.lo + rnd() * (d.hi - d.lo));
+          else cand[d.k] = clampQ(d, cand[d.k] + gauss() * 0.25 * (d.hi - d.lo) * scale);
+        }
+        const ev = saScore(S, cand), delta = ev.score - curEv.score;
+        if (delta >= 0 || rnd() < Math.exp(delta / T)) {
+          cur0 = cand; curEv = ev; acc++;
+          if (ev.score > bestScore) { bestScore = ev.score; bestSharpe = ev.sharpe; bestTurnover = ev.turnover; bestParams = Object.assign({}, cand); }
+        }
+      }
+      T = T0 * Math.pow(Tmin / T0, Math.min(iter, totalIter) / totalIter);
+      if (iter >= totalIter) { finish(false); return; }
+      show("Optimizing...");
+      setTimeout(step, 0);
+    } catch (e) {
+      me.running = false; btn.textContent = "Optimize (Simulated Annealing)"; btn.classList.remove("running"); setOptLock(false);
+      el.textContent = "Optimizer error: " + e.message;
+    }
+  }
+  show("Optimizing...");
+  setTimeout(step, 0);
+}
+
 let pending = false;
 function schedule() { if (pending) return; pending = true; requestAnimationFrame(recompute); }
 function recompute() {
@@ -583,6 +704,8 @@ function recompute() {
 function init() {
   buildControls(OU_SPEC, document.getElementById("ouctl"));
   buildControls(ST_SPEC, document.getElementById("stctl"));
+  buildControls(AN_SPEC, document.getElementById("ancctl"));
+  document.getElementById("btnOpt").addEventListener("click", toggleOptimize);
   for (const t of TOGGLES) document.getElementById("t_" + t).addEventListener("change", e => { p[t] = e.target.checked; schedule(); });
   document.querySelectorAll('input[name=crash]').forEach(r => r.addEventListener("change", e => { if (e.target.checked) { p.crashPrimary = parseFloat(e.target.value); schedule(); } }));
   document.getElementById("btnFit").addEventListener("click", resetFit);
