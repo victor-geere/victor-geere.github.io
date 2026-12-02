@@ -111,7 +111,7 @@ th:first-child,td:first-child{text-align:left}
     <label class="tg"><input type="checkbox" id="t_steep" checked>Steepness-proportional dip refill</label>
     <label class="tg"><input type="checkbox" id="t_harvester" checked>Liquidation-harvester short (0.5x, survival trim, flush harvest)</label>
     <label class="tg"><input type="checkbox" id="t_overlay" checked>Profitability exposure overlay (asymmetric hysteresis)</label>
-    <label class="tg"><input type="checkbox" id="t_tip" checked>One-sided TIP floor breaker (curves, charts, readouts)</label>
+    <label class="tg"><input type="checkbox" id="t_tip" checked>One-way ratcheting TIP floor (flatten to long and hold, never breaches floor)</label>
     <div class="note">Cone off = no cone drawn and Elastic M is bypassed (full refill everywhere). Unchecking harvester gives a standard 1x short.</div>
   </fieldset>
 </div>
@@ -120,7 +120,7 @@ th:first-child,td:first-child{text-align:left}
   <div class="tablewrap"><table id="cmp"></table></div>
   <div class="chart"><h3>Synthetic OU price (log axis) &middot; <span class="lg"><i style="background:#58a6ff"></i>price</span><span class="lg"><i style="background:#8b95a7"></i>cone edges</span><span class="lg"><i style="background:#e3a008"></i>M peaks</span><span class="lg"><i style="background:#bc8cff"></i>EWMA anchor</span><span class="lg">&#9660; Rule 3 crash</span><span class="lg">&#9670; flush harvest</span><span class="lg">&#10005; TIP</span></h3><canvas id="c_price" height="270"></canvas></div>
   <div id="hover"></div>
-  <div class="chart"><h3>Equity &middot; <span class="lg"><i style="background:#3fb950"></i>30% trigger</span><span class="lg"><i style="background:#f85149"></i>50% trigger</span><span class="lg"><i style="background:#8b95a7"></i>Buy & hold</span><span class="lg"><i style="background:#e3a008"></i>TIP floor</span></h3><canvas id="c_eq" height="230"></canvas></div>
+  <div class="chart"><h3>Equity &middot; <span class="lg"><i style="background:#3fb950"></i>30% trigger</span><span class="lg"><i style="background:#f85149"></i>50% trigger</span><span class="lg"><i style="background:#8b95a7"></i>Buy & hold</span><span class="lg"><i style="background:#e3a008"></i>TIP floor (ratchet)</span></h3><canvas id="c_eq" height="230"></canvas></div>
   <div class="chart"><h3>Drawdown from peak</h3><canvas id="c_dd" height="140"></canvas></div>
   <div class="chart"><h3>Exposure multiplier m<sub>t</sub> (primary trigger)</h3><canvas id="c_m" height="120"></canvas></div>
   <div class="chart"><h3>Buckets over time (primary trigger) &middot; <span class="lg"><i style="background:#58a6ff"></i>Long</span><span class="lg"><i style="background:#f85149"></i>Short equity</span><span class="lg"><i style="background:#3fb950"></i>Reserve</span></h3><canvas id="c_bk" height="180"></canvas></div>
@@ -188,14 +188,15 @@ function genPath(theta, mu, sigmaAnn, S0, N, seed) {
 /* ---------- strategy engine (daily steps on the generated path) ---------- */
 function simulate(S, p, crash, tipOn) {
   const N = S.length - 1, c = (p.fee + p.slip) / 1e4, lam = 0.94, tEffMax = 1 / (1 - lam);
-  const E0 = p.long + p.short + p.reserve, floorEq = p.tipFloor / 100 * E0, shortCfg = p.short;
+  const E0 = p.long + p.short + p.reserve, tipFrac = p.tipFloor / 100, shortCfg = p.short;
   const sf = p.harvester ? p.shortLev : 1.0;
   const o = { eq: new Float64Array(N + 1), L: new Float64Array(N + 1), SE: new Float64Array(N + 1), R: new Float64Array(N + 1),
               m: new Float64Array(N + 1), anchor: new Float64Array(N + 1), w: new Float64Array(N + 1),
-              Phi: new Float64Array(N + 1), Plo: new Float64Array(N + 1),
+              Phi: new Float64Array(N + 1), Plo: new Float64Array(N + 1), floor: new Float64Array(N + 1),
               mark3: [], markFlush: [], markTip: [] };
   let L = p.long, R = p.reserve, Cb = p.short, Pe = S[0], Ns = Cb > 0 ? sf * Cb : 0, tf = 1;
-  let px = S[0], fees = 0, borrowTot = 0, m = 1, mPrev = 1, eqPeak = E0, halted = false;
+  let px = S[0], fees = 0, borrowTot = 0, m = 1, mPrev = 1, mEff = 1, mEffPrev = 1;
+  let eqPeak = E0, floorEq = tipFrac * eqPeak, halted = false, floorClamps = 0, clampAbs = 0;
   let Lref = L, peakS = S[0], refP = S[0], r1 = 0, r2 = 0, r3 = 0, flush = 0, tipN = 0, trims = 0, skimN = 0;
   let wipedEver = false, wipeStep = -1, wipeCount = 0, maxResid = 0, tradedVol = 0;
   let mean = 0, varr = Math.pow(p.sigmaAnn / Math.sqrt(DAYS), 2), anchor = Math.log(S[0]), Eext = 0;
@@ -217,10 +218,32 @@ function simulate(S, p, crash, tipOn) {
     }
   };
   const nsFull = () => sf * Cb;
-
+  const ratchet = (eqv) => {
+    if (eqv > eqPeak) { eqPeak = eqv; floorEq = Math.max(floorEq, tipFrac * eqPeak); }
+  };
+  const flattenToLong = (t) => {
+    const se = SE(), fc = Ns * c; fees += fc; tradedVol += Ns;
+    const cash = R + Math.max(0, se - fc);
+    Ns = 0; Cb = 0; R = 0; tf = 1;
+    const f = cash * c; fees += f; tradedVol += cash; L += cash - f; Lref = L;
+    if (!halted) { halted = true; tipN++; o.markTip.push(t); }
+  };
+  const enforceFloor = () => {
+    if (!tipOn) return 0;
+    const se = SE(), eqv = L + R + se;
+    if (eqv < floorEq) {
+      const add = floorEq - R - se - L;
+      L = Math.max(L, floorEq - R - se);
+      floorClamps++; clampAbs += add;
+      return add;
+    }
+    return 0;
+  };
   const setRec = (t) => {
     const se = SE();
-    o.L[t] = L; o.R[t] = R; o.SE[t] = se; o.eq[t] = L + R + se; o.m[t] = m;
+    o.L[t] = L; o.R[t] = R; o.SE[t] = se; o.eq[t] = L + R + se;
+    o.m[t] = (tipOn && halted) ? 0 : mEff;
+    o.floor[t] = floorEq;
   };
   const coneRec = (t, w) => { o.anchor[t] = anchor; o.w[t] = w; o.Phi[t] = Math.exp(anchor + p.peakPlace * w); o.Plo[t] = Math.exp(anchor - p.peakPlace * w); };
   coneRec(0, Math.sqrt(varr)); setRec(0);
@@ -248,35 +271,52 @@ function simulate(S, p, crash, tipOn) {
     const vdn = Math.max(0, 0.5 * (-mean / sg) + 0.5 * (-r / sg));
     const eqMark = L + R + SE();
     const feesAtOps = fees;
+    let clampAdd = 0;
     let eq = eqMark;
-    /* profitability overlay (equity drawdown, asymmetric hysteresis) */
-    mPrev = m;
-    if (eq > eqPeak) eqPeak = eq;
+    ratchet(eq);
+
+    /* hard TIP backstop: a discrete gap through the floor flattens to the long and holds, no un-halt */
+    if (tipOn && eq < floorEq) flattenToLong(t);
+    if (tipOn && halted) {
+      clampAdd += enforceFloor();
+      ratchet(L + R + SE());
+      setRec(t);
+      const residH = Math.abs(o.eq[t] - eqMark + (fees - feesAtOps) - clampAdd);
+      if (residH > maxResid) maxResid = residH;
+      continue;
+    }
+
+    /* profitability overlay (equity drawdown, asymmetric hysteresis) + smooth floor-approach fade */
+    mPrev = m; mEffPrev = mEff;
     if (p.overlay) {
       const dd = (eqPeak - eq) / eqPeak, tgt = Math.max(0.25, 1 - 2 * dd);
       m += (tgt < m ? p.decaySlope : p.recovSlope) * (tgt - m);
       if (m > 1 - 1e-9) m = 1;
     } else m = 1;
-    if (m < mPrev - 1e-12) {                       // decay step: shrink long and short proportionally
-      const tl = m * Lref;
+    const maxCush = Math.max(1e-9, eqPeak - floorEq);
+    const fade = tipOn ? Math.min(1, Math.max(0, (eq - floorEq) / maxCush)) : 1;
+    mEff = m * fade;
+    if (mEff < mEffPrev - 1e-12) {                 // decay / fade step: shrink long and short toward mEff
+      const tl = mEff * Lref;
       if (L > tl) { const sell = L - tl, f = sell * c; L -= sell; R += sell - f; fees += f; tradedVol += sell; }
-      if (Ns > 0) { const tn = tf * m * nsFull(); if (Ns > tn) shortResize(tn); }
-    } else if (m > mPrev + 1e-12 && !halted) {     // recovery step: grow back toward m * reference
-      const need = m * Lref - L;
+      if (Ns > 0) { const tn = tf * mEff * nsFull(); if (Ns > tn) shortResize(tn); }
+    } else if (mEff > mEffPrev + 1e-12) {          // recovery step: grow back toward mEff * reference
+      const need = mEff * Lref - L;
       if (need > 0 && R > 0) { const B = Math.min(R, need), f = B * c; R -= B; L += B - f; fees += f; tradedVol += B; }
-      if (Ns > 0 && tf === 1) { const tn = m * nsFull(); if (tn > Ns) shortResize(tn); }
+      if (Ns > 0 && tf === 1) { const tn = mEff * nsFull(); if (tn > Ns) shortResize(tn); }
     }
     wipeCheck(t);
-    /* one-sided TIP floor breaker: fires only below the floor, never touches long on the way up */
-    if (tipOn) {
-      if (!halted && eq < floorEq) {
-        const se = SE(), fc = Ns * c; fees += fc; tradedVol += Ns;
-        const cash = R + Math.max(0, se - fc);
-        Ns = 0; Cb = 0; R = 0; tf = 1;
-        const f = cash * c; fees += f; tradedVol += cash; L += cash - f; Lref = L;
-        halted = true; tipN++; o.markTip.push(t);
-      } else if (halted && eq >= floorEq) halted = false;
+
+    if (tipOn && L + R + SE() < floorEq) {
+      flattenToLong(t);
+      clampAdd += enforceFloor();
+      ratchet(L + R + SE());
+      setRec(t);
+      const residB = Math.abs(o.eq[t] - eqMark + (fees - feesAtOps) - clampAdd);
+      if (residB > maxResid) maxResid = residB;
+      continue;
     }
+
     /* harvester survival trim */
     if (p.harvester && Ns > 0 && Cb > 0 && SE() <= 0.6 * Cb) { shortResize(Ns * 0.5); tf *= 0.5; trims++; }
     wipeCheck(t);
@@ -294,7 +334,7 @@ function simulate(S, p, crash, tipOn) {
       r3++; fired3 = true; o.mark3.push(t);
       if (Ns > 0) {
         const u = U();
-        if (u > 0) { const nn = Math.min(0.5 * L, sf * Cb) * m; harvest(u, nn); tf = 1; }
+        if (u > 0) { const nn = Math.min(0.5 * L, sf * Cb) * mEff; harvest(u, nn); tf = 1; }
       }
       peakS = px;
     } else if (down) {
@@ -305,7 +345,7 @@ function simulate(S, p, crash, tipOn) {
         f = 1 - p.saddleWidth * x;
       }
       if (p.steep) f *= Math.min(1, (1 - p.steepWeight) + p.steepWeight * vdn);
-      const target = (p.overlay ? m : 1) * Lref, need = Math.max(0, target - L);
+      const target = mEff * Lref, need = Math.max(0, target - L);
       const B = Math.min(R, need) * f;
       if (B > 1e-12) { const fe = B * c; R -= B; L += B - fe; fees += fe; tradedVol += B; r2++; }
     }
@@ -316,29 +356,32 @@ function simulate(S, p, crash, tipOn) {
     /* Rule 1 skim: reference price follows the trough down; +1% off it triggers the skim */
     if (px < refP) refP = px;
     else if (px >= refP * 1.01) {
-      if (!halted) {
-        const bps = p.skimBps * (p.velocity ? 1 + Math.min(3, p.velWeight * vup) : 1);
-        const amt = Math.min(L, L * bps / 1e4), fe = amt * c;
-        L -= amt; fees += fe; tradedVol += amt; const net = amt - fe; Lref = L;
-        let toR = net * p.skimSplit, toS = net - toR;
-        const room = Math.max(0, shortCfg - SE()), add = Math.min(toS, room);
-        Cb += add; toR += toS - add; R += toR; r1++; skimN++;
-      }
+      const bps = p.skimBps * (p.velocity ? 1 + Math.min(3, p.velWeight * vup) : 1);
+      const amt = Math.min(L, L * bps / 1e4), fe = amt * c;
+      L -= amt; fees += fe; tradedVol += amt; const net = amt - fe; Lref = L;
+      let toR = net * p.skimSplit, toS = net - toR;
+      const room = Math.max(0, shortCfg - SE()), add = Math.min(toS, room);
+      Cb += add; toR += toS - add; R += toR; r1++; skimN++;
       refP = px;
     }
-    /* re-open a flat short once collateral has been rebuilt */
-    if (Ns <= 0 && !halted && shortCfg > 0 && Cb >= 0.5 * shortCfg) { shortResize(m * sf * Cb); tf = 1; }
+    /* re-open a flat short once collateral has been rebuilt; skip tiny notionals next to the floor */
+    if (Ns <= 0 && shortCfg > 0 && Cb >= 0.5 * shortCfg && mEff > 0.05) { shortResize(mEff * sf * Cb); tf = 1; }
     wipeCheck(t);
+    if (tipOn && L + R + SE() < floorEq) flattenToLong(t);
+    clampAdd += enforceFloor();
+    ratchet(L + R + SE());
     setRec(t);
-    const resid = Math.abs(o.eq[t] - eqMark + (fees - feesAtOps));
+    const resid = Math.abs(o.eq[t] - eqMark + (fees - feesAtOps) - clampAdd);
     if (resid > maxResid) maxResid = resid;
   }
   /* metrics */
   const eqA = o.eq; let pk = eqA[0], mdd = 0; const rets = [];
   const ddArr = new Float64Array(N + 1);
+  let minFloorGap = Infinity;
   for (let t = 0; t <= N; t++) {
     if (eqA[t] > pk) pk = eqA[t]; const d = 1 - eqA[t] / pk; ddArr[t] = d; if (d > mdd) mdd = d;
     if (t > 0) rets.push(eqA[t] / eqA[t - 1] - 1);
+    const gap = eqA[t] - o.floor[t]; if (gap < minFloorGap) minFloorGap = gap;
   }
   let mr = 0; for (const x of rets) mr += x; mr /= rets.length;
   let vr = 0; for (const x of rets) vr += (x - mr) * (x - mr); vr /= Math.max(1, rets.length - 1);
@@ -353,7 +396,7 @@ function simulate(S, p, crash, tipOn) {
   o.dd = ddArr;
   o.stats = { E0, final: eqA[N], ret: eqA[N] / E0 - 1, sharpe, mdd, r1, r2, r3, flush, tipN, trims, skimN, fees, borrow: borrowTot,
               wipedEver, wipeStep, wipeCount, shortAliveEnd: Ns > 0, shortEqEnd: SE(), minM, resid: maxResid, haltedEnd: halted,
-              finalL: L, finalR: R, oosSharpe, tradedVol, turnover, turnoverAnn };
+              finalL: L, finalR: R, oosSharpe, tradedVol, turnover, turnoverAnn, floorClamps, minFloorGap, clampAbs };
   return o;
 }
 
@@ -533,11 +576,18 @@ function drawAll() {
     fmt: v => "$" + niceFmt(v) });
   const tipOn = p.tip, e30 = runs["0.3|" + tipOn].eq, e50 = runs["0.5|" + tipOn].eq;
   const E0 = pr.stats.E0;
-  drawChart("c_eq", N, { series: [{ y: bh.eq, color: COL.m, w: 1.2 }, { y: e50, color: COL.r }, { y: e30, color: COL.g }],
-    hlines: tipOn ? [{ v: p.tipFloor / 100 * E0, color: COL.o }] : [], min: p.tipFloor / 100 * E0 * 0.98, fmt: v => "$" + niceFmt(v) });
+  const eqSeries = [{ y: bh.eq, color: COL.m, w: 1.2 }, { y: e50, color: COL.r }, { y: e30, color: COL.g }];
+  let eqMin = tipOn ? p.tipFloor / 100 * E0 * 0.98 : undefined;
+  if (tipOn && pr.floor) {
+    eqSeries.push({ y: pr.floor, color: COL.o, w: 1.2, dash: [5, 4] });
+    let flMin = pr.floor[0];
+    for (let i = 1; i <= N; i++) if (pr.floor[i] < flMin) flMin = pr.floor[i];
+    eqMin = flMin * 0.98;
+  }
+  drawChart("c_eq", N, { series: eqSeries, min: eqMin, fmt: v => "$" + niceFmt(v) });
   drawChart("c_dd", N, { series: [{ y: bh.dd, color: COL.m, w: 1.2 }, { y: runs["0.5|" + tipOn].dd, color: COL.r }, { y: runs["0.3|" + tipOn].dd, color: COL.g }],
     zero: true, min: 0, fmt: v => (v * 100).toFixed(0) + "%" });
-  drawChart("c_m", N, { series: [{ y: pr.m, color: COL.p, w: 1.6 }], min: 0.2, max: 1.02, noPad: true, fmt: v => v.toFixed(2) });
+  drawChart("c_m", N, { series: [{ y: pr.m, color: COL.p, w: 1.6 }], min: 0, max: 1.02, noPad: true, fmt: v => v.toFixed(2) });
   const st = stackSeries(pr.L, pr.SE, pr.R);
   drawChart("c_bk", N, { series: [{ y: st.abc, color: COL.g, w: 1 }, { y: st.ab, color: COL.r, w: 1 }, { y: pr.L, color: COL.b, w: 1 }],
     fills: [{ top: pr.L, bot: zero, color: "#58a6ff44" }, { top: st.ab, bot: pr.L, color: "#f8514944" }, { top: st.abc, bot: st.ab, color: "#3fb95044" }],
@@ -585,7 +635,7 @@ function renderReadouts() {
   document.getElementById("cmp").innerHTML = hdr + rows.join("");
   let sum = 0; for (let t = 0; t <= N; t++) sum += S[t];
   document.getElementById("foot").textContent = "Path check (compare with any other implementation): N=" + N + ", seed=" + p.seed + ", S_0=" + S[0].toPrecision(17) + ", S_N=" + S[N].toPrecision(17) + ", sum(S)=" + sum.toPrecision(17) + ". " +
-    "Skim: 1% off the running trough triggers; skim = base bps x (1+min(3,v_up)) when velocity is on. Right side of M is open: skim only, no cap, full refill on pullbacks. Overlay trims only on decay steps (m falling) and never while m = 1. TIP fires only below floor.";
+    "Skim: 1% off the running trough triggers; skim = base bps x (1+min(3,v_up)) when velocity is on. Right side of M is open: skim only, no cap, full refill on pullbacks. Overlay trims only on decay steps (m falling) and never while m = 1. TIP floor is a one-way ratchet (climbs with equity peaks, never resets down). Exposure fades smoothly to 0 as equity approaches the floor; if a path would still breach it, the breaker flattens to the long and holds (never un-halts, never breaches the floor).";
   document.getElementById("hdrinfo").textContent = "OU theta=" + p.theta.toPrecision(4) + "/d, exp(mu)=$" + fmtN(p.muUSD, 0) + ", sigma=" + (p.sigmaAnn * 100).toFixed(1) + "% ann., S0=$" + fmtN(p.S0, 0) + ", N=" + N + ", seed=" + p.seed;
 }
 
@@ -819,7 +869,8 @@ function hoverInfo() {
   const { S, runs, prim, bh } = cur, t = hoverT, r = runs[prim];
   document.getElementById("hover").textContent = "d" + t + "  S=" + S[t].toFixed(2) + "  eq30=" + runs["0.3|" + p.tip].eq[t].toFixed(2) + "  eq50=" + runs["0.5|" + p.tip].eq[t].toFixed(2) +
     "  B&H=" + bh.eq[t].toFixed(2) + "  m=" + r.m[t].toFixed(3) + "  L=" + r.L[t].toFixed(1) + " S=" + r.SE[t].toFixed(1) + " R=" + r.R[t].toFixed(1) +
-    "  Phi=" + r.Phi[t].toFixed(0) + " Plo=" + r.Plo[t].toFixed(0);
+    "  Phi=" + r.Phi[t].toFixed(0) + " Plo=" + r.Plo[t].toFixed(0) +
+    (p.tip && r.floor ? "  fl=" + r.floor[t].toFixed(2) : "");
 }
 window.addEventListener("error", e => { const el = document.getElementById("err"); el.style.display = "block"; el.textContent = "Error: " + e.message; });
 init();
