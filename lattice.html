@@ -102,7 +102,7 @@ th:first-child,td:first-child{text-align:left}
   </fieldset>
   <fieldset><legend>Optimizer</legend>
     <button id="btnOpt" type="button">Optimize (Simulated Annealing)</button>
-    <div id="optStatus" aria-live="polite">Idle. Anneals the 11 strategy parameters above (crash 30/50, skim bps and split, TIP floor, peak placement, saddle width, velocity and steepness weights, short leverage, overlay decay and recovery). OU parameters, buckets, costs and layer toggles stay fixed. Objective = OOS Sharpe (second half of the path) - 0.05 x annualized turnover.</div>
+    <div id="optStatus" aria-live="polite">Idle. Anneals the 13 strategy parameters above (crash 30/50, skim bps and split, TIP floor, peak placement, saddle width, velocity and steepness weights, short leverage, overlay decay and recovery, TIPP down/up exponents) on the mean objective over the "Simulations (seeds)" ensemble, then reports the fit on the same number of unseen seeds. OU parameters, buckets, costs and layer toggles stay fixed. Objective = OOS Sharpe (second half of the path) - 0.05 x annualized turnover.</div>
   </fieldset>
   <fieldset><legend>Layers</legend>
     <label class="tg"><input type="checkbox" id="t_cone" checked>EWMA shrink-wrapped cone (display + feeds Elastic M)</label>
@@ -116,6 +116,7 @@ th:first-child,td:first-child{text-align:left}
   </fieldset>
 </div>
 <div id="main">
+  <div class="note" id="ensNote"></div>
   <div class="cards" id="cards"></div>
   <div class="tablewrap"><table id="cmp"></table></div>
   <div class="chart"><h3>Synthetic OU price (log axis) &middot; <span class="lg"><i style="background:#58a6ff"></i>price</span><span class="lg"><i style="background:#8b95a7"></i>cone edges</span><span class="lg"><i style="background:#e3a008"></i>M peaks</span><span class="lg"><i style="background:#bc8cff"></i>EWMA anchor</span><span class="lg">&#9660; Rule 3 crash</span><span class="lg">&#9670; flush harvest</span><span class="lg">&#10005; TIP</span></h3><canvas id="c_price" height="270"></canvas></div>
@@ -186,6 +187,9 @@ function genPath(theta, mu, sigmaAnn, S0, N, seed) {
 }
 
 /* ---------- strategy engine (daily steps on the generated path) ---------- */
+/* TIPP reduction curves on normalized cushion c in [0,1]: logarithmic (concave) on the way down, exponential (convex) on the way up */
+function tippDown(c, k) { return k < 1e-6 ? c : Math.log(1 + (Math.exp(k) - 1) * c) / k; }
+function tippUp(c, k) { return k < 1e-6 ? c : (Math.exp(k * c) - 1) / (Math.exp(k) - 1); }
 function annSharpe(rets) {
   const n = rets.length; if (n < 2) return 0;
   let mr = 0; for (const x of rets) mr += x; mr /= n;
@@ -206,9 +210,11 @@ function simulate(S, p, crash, tipOn) {
               m: new Float64Array(N + 1), anchor: new Float64Array(N + 1), w: new Float64Array(N + 1),
               Phi: new Float64Array(N + 1), Plo: new Float64Array(N + 1), floor: new Float64Array(N + 1),
               Ns: new Float64Array(N + 1), mkt: new Float64Array(N + 1), cost: new Float64Array(N + 1), haltF: new Uint8Array(N + 1),
+              fade: new Float64Array(N + 1), cush: new Float64Array(N + 1),
               mark3: [], markFlush: [], markTip: [] };
   let L = p.long, R = p.reserve, Cb = p.short, Pe = S[0], Ns = Cb > 0 ? sf * Cb : 0, tf = 1;
-  let px = S[0], fees = 0, borrowTot = 0, m = 1, mEff = 1, mEffPrev = 1;
+  let px = S[0], fees = 0, borrowTot = 0, m = 1, mEff = 1, mEffPrev = 1, prevC = 1, prevFade = 1;
+  const kD = Math.max(0, +p.tipDownExp || 0), kU = Math.max(0, +p.tipUpExp || 0);
   let eqPeak = E0, floorEq = tipOn ? tipFrac * eqPeak : 0, halted = false, haltedDay = -1;
   let Lref = L, peakS = S[0], refP = S[0], r1 = 0, r2 = 0, r3 = 0, flush = 0, tipN = 0, trims = 0, skimN = 0;
   let wipedEver = false, wipeStep = -1, wipeCount = 0, maxResid = 0, tradedVol = 0, liqDeficit = 0;
@@ -264,6 +270,7 @@ function simulate(S, p, crash, tipOn) {
   const setRec = (t) => {
     o.L[t] = L; o.R[t] = R; o.SE[t] = SE(); o.eq[t] = L + R + SE(); o.Ns[t] = Ns;
     o.m[t] = halted ? 0 : mEff; o.floor[t] = floorEq; o.haltF[t] = halted ? 1 : 0;
+    o.fade[t] = halted ? 0 : prevFade; o.cush[t] = halted ? 0 : prevC;
   };
   const coneRec = (t, w) => { o.anchor[t] = anchor; o.w[t] = w; o.Phi[t] = Math.exp(anchor + p.peakPlace * w); o.Plo[t] = Math.exp(anchor - p.peakPlace * w); };
   coneRec(0, Math.sqrt(varr)); setRec(0); o.cost[0] = fees;
@@ -308,7 +315,16 @@ function simulate(S, p, crash, tipOn) {
       m += (tgt < m ? p.decaySlope : p.recovSlope) * (tgt - m);
       if (m > 1 - 1e-9) m = 1;
     } else m = 1;
-    const fade = tipOn ? Math.min(1, Math.max(0, (eq - floorEq) / Math.max(1e-9, eqPeak - floorEq))) : 1;
+    let fade = 1;
+    if (tipOn) {
+      const cN = Math.min(1, Math.max(0, (eq - floorEq) / Math.max(1e-9, eqPeak - floorEq)));
+      if (cN <= 0) fade = 0;
+      else if (cN >= 1) fade = 1;
+      else if (cN < prevC) fade = Math.min(prevFade, tippDown(cN, kD));   // way down: logarithmic, never rises
+      else if (cN > prevC) fade = Math.max(prevFade, tippUp(cN, kU));     // way up: exponential, never falls
+      else fade = prevFade;
+      prevC = cN; prevFade = fade;
+    }
     mEff = m * fade;
     if (mEff < mEffPrev - 1e-12) {                   // de-risk: long and short both shrink toward mEff, freed capital -> R
       const tl = mEff * Lref; if (L > tl) sellLong(L - tl);
@@ -400,8 +416,13 @@ const OU_SPEC = [
   { k: "sigmaAnn", label: "sigma annual",   min: 0.05,   max: 3.0,  step: 0.005, dp: 4 },
   { k: "S0",       label: "S0 USD",         min: 5000,   max: 1e6,  log: true, dp: 2 },
   { k: "N",        label: "N steps (days)", min: 50,     max: 1000, step: 1, dp: 0 },
-  { k: "seed",     label: "seed",           min: 1,      max: 99999, step: 1, dp: 0 }
+  { k: "seed",     label: "seed",           min: 1,      max: 99999, step: 1, dp: 0 },
+  { k: "numSims",  label: "Simulations (seeds)", min: 1,  max: 50,    step: 1, dp: 0 }
 ];
+const NUM_SIMS_DEF = 10;
+const SEED_STRIDE = 1009, VALID_OFFSET = 100000;
+function ensembleSeeds(seed, K, offset) { const a = []; for (let i = 0; i < K; i++) a.push(seed + (offset || 0) + i * SEED_STRIDE); return a; }
+function clampK(v) { return Math.max(1, Math.min(50, Math.round(+v || 1))); }
 const ST_SPEC = [
   { k: "long",      label: "long $",        min: 0, max: 5000, step: 50, dp: 0 },
   { k: "short",     label: "short collat $", min: 0, max: 5000, step: 50, dp: 0 },
@@ -420,14 +441,16 @@ const AN_SPEC = [
   { k: "steepWeight", label: "steepness refill wt", min: 0.0,  max: 1.0, step: 0.02, dp: 2, clamp: true },
   { k: "shortLev",    label: "short leverage",      min: 0.1,  max: 2.0, step: 0.05, dp: 2, clamp: true },
   { k: "decaySlope",  label: "overlay decay",       min: 0.02, max: 0.8, step: 0.01, dp: 2, clamp: true },
-  { k: "recovSlope",  label: "overlay recovery",    min: 0.01, max: 0.5, step: 0.01, dp: 2, clamp: true }
+  { k: "recovSlope",  label: "overlay recovery",    min: 0.01, max: 0.5, step: 0.01, dp: 2, clamp: true },
+  { k: "tipDownExp",  label: "TIPP down exp (log)", min: 0.1,  max: 8.0, step: 0.1,  dp: 1, clamp: true },
+  { k: "tipUpExp",    label: "TIPP up exp (exp)",   min: 0.1,  max: 8.0, step: 0.1,  dp: 1, clamp: true }
 ];
 const TOGGLES = ["cone", "elastic", "velocity", "steep", "harvester", "overlay", "tip"];
 const FIT = fitOU(BTC_CLOSES);
 const STRAT_DEF = { long: 1000, short: 500, reserve: 500, skimBps: 50, skimSplit: 0.5, fee: 10, slip: 5, borrow: 0.05, tipFloor: 80,
   cone: true, elastic: true, velocity: true, steep: true, harvester: true, overlay: true, tip: true, crashPrimary: 0.3,
-  peakPlace: 0.5, saddleWidth: 0.5, velWeight: 1.0, steepWeight: 0.5, shortLev: 0.5, decaySlope: 0.25, recovSlope: 0.08 };
-const p = Object.assign({}, STRAT_DEF, { theta: FIT.theta, muUSD: FIT.expMu, sigmaAnn: FIT.sigA, S0: FIT.S0, N: 365, seed: 42 });
+  peakPlace: 0.5, saddleWidth: 0.5, velWeight: 1.0, steepWeight: 0.5, shortLev: 0.5, decaySlope: 0.25, recovSlope: 0.08, tipDownExp: 2.0, tipUpExp: 2.0 };
+const p = Object.assign({}, STRAT_DEF, { theta: FIT.theta, muUSD: FIT.expMu, sigmaAnn: FIT.sigA, S0: FIT.S0, N: 365, seed: 42, numSims: NUM_SIMS_DEF });
 const inputs = {};
 
 function fmtN(v, dp) { return Number(v).toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: dp }); }
@@ -443,13 +466,14 @@ function buildControls(spec, host) {
     inputs[s.k] = { rg, nm, s };
     rg.addEventListener("input", () => {
       let v = s.log ? Math.exp(parseFloat(rg.value)) : parseFloat(rg.value);
-      if (s.k === "N" || s.k === "seed") v = Math.round(v);
+      if (s.k === "N" || s.k === "seed" || s.k === "numSims") v = Math.round(v);
       p[s.k] = v; syncInputs(s.k, "rg"); schedule();
     });
     nm.addEventListener("input", () => {
       let v = parseFloat(nm.value); if (!isFinite(v)) return;
       if (s.k === "N") v = Math.min(1000, Math.max(50, Math.round(v)));
       if (s.k === "seed") v = Math.max(1, Math.round(v));
+      if (s.k === "numSims") v = clampK(v);
       if ((s.k === "theta" || s.k === "sigmaAnn" || s.k === "muUSD" || s.k === "S0") && v <= 0) return;
       if (s.k === "skimSplit" || s.clamp) v = Math.min(s.max, Math.max(s.min, v));
       p[s.k] = v; syncInputs(s.k, "nm"); schedule();
@@ -459,7 +483,7 @@ function buildControls(spec, host) {
 function syncInputs(k, src) {
   const { rg, nm, s } = inputs[k], v = p[k];
   if (src !== "rg") { const x = s.log ? Math.log(Math.min(s.max, Math.max(s.min, v))) : Math.min(s.max, Math.max(s.min, v)); rg.value = x; }
-  if (src !== "nm") nm.value = (s.k === "N" || s.k === "seed") ? String(v) : String(+Number(v).toFixed(s.dp + 2));
+  if (src !== "nm") nm.value = (s.k === "N" || s.k === "seed" || s.k === "numSims") ? String(v) : String(+Number(v).toFixed(s.dp + 2));
 }
 function syncAll() {
   for (const k in inputs) syncInputs(k);
@@ -603,38 +627,45 @@ function buyHold(S, E0) {
 }
 
 function renderReadouts() {
-  const { runs, prim, bh, S, N } = cur, s = runs[prim].stats;
+  const { runs, prim, bh, S, N } = cur, s = runs[prim].stats, K = cur.K || 1;
   const card = (k, v, c) => '<div class="card"><div class="k">' + k + '</div><div class="v ' + (c || "") + '">' + v + "</div></div>";
-  const status = s.wipedEver ? ("WIPED d" + s.wipeStep + (s.wipeCount > 1 ? " (x" + s.wipeCount + ")" : "")) : (s.shortAliveEnd ? "alive" : "flat");
+  const ct = v => K === 1 ? String(v) : (+v).toFixed(1);
+  const avgP = K === 1 ? "" : "Avg ";
+  const status = K > 1 ? ("wiped " + s.wipes + "/" + K + ", alive " + s.alive + "/" + K)
+    : (s.wipedEver ? ("WIPED d" + s.wipeStep + (s.wipeCount > 1 ? " (x" + s.wipeCount + ")" : "")) : (s.shortAliveEnd ? "alive" : "flat"));
+  const sd = cur.seeds || [p.seed];
+  document.getElementById("ensNote").textContent = K === 1 ? "Single seed " + sd[0] + "."
+    : "Avg of " + K + " seeds (seed " + sd[0] + " .. " + sd[K - 1] + ", stride " + SEED_STRIDE + "): charts are pointwise means across seeds (price chart shows the mean path; event markers hidden), KPIs and table are means across seeds.";
   document.getElementById("cards").innerHTML =
-    card("Final equity (" + (p.crashPrimary * 100) + "% / TIP " + (p.tip ? "ON" : "OFF") + ")", usd(s.final), cls(s.ret)) +
-    card("Return", pct(s.ret), cls(s.ret)) + card("Sharpe (daily, ann.)", s.sharpe.toFixed(3)) +
-    card("Max drawdown", pct(s.mdd), "neg") +
-    card("Rule 1 / 2 / 3", s.r1 + " / " + s.r2 + " / " + s.r3) + card("Flush harvests", String(s.flush)) +
-    card("Short status", status, s.wipedEver ? "neg" : "pos") + card("Short survival trims", String(s.trims)) +
-    card("TIP activations", String(s.tipN)) + card("Fees + slip paid", usd(s.fees)) + card("Borrow paid", usd(s.borrow)) +
-    card("Min exposure m", s.minM.toFixed(3)) + card("Buy & hold", usd(bh.stats.final), cls(bh.stats.ret)) +
-    card("Halted (cash) day", s.haltedDay >= 0 ? "d" + s.haltedDay : "never") +
-    card("Min eq - floor", p.tip ? usd(s.minFloorGap) : "n/a", p.tip ? (s.minFloorGap >= 0 ? "pos" : "neg") : "") +
-    card("OOS Sharpe (2nd half)", s.oosSharpe.toFixed(3)) + card("Turnover (ann., x E0)", s.turnoverAnn.toFixed(2)) +
-    card("Ledger residual (max)", s.resid.toExponential(2)) + card("S_N", S[N].toPrecision(17));
+    (K > 1 ? card("Ensemble", K + " seeds") : "") +
+    card(avgP + "Final equity (" + (p.crashPrimary * 100) + "% / TIP " + (p.tip ? "ON" : "OFF") + ")", usd(s.final), cls(s.ret)) +
+    card(avgP + "Return", pct(s.ret), cls(s.ret)) + card(avgP + "Sharpe (daily, ann.)", s.sharpe.toFixed(3)) +
+    card(avgP + "Max drawdown", pct(s.mdd), "neg") +
+    card(avgP + "Rule 1 / 2 / 3", ct(s.r1) + " / " + ct(s.r2) + " / " + ct(s.r3)) + card(avgP + "Flush harvests", ct(s.flush)) +
+    card("Short status", status, s.wipedEver ? "neg" : "pos") + card(avgP + "Short survival trims", ct(s.trims)) +
+    card(K > 1 ? "TIP halts (seeds)" : "TIP activations", K > 1 ? s.halts + " / " + K : String(s.tipN)) + card(avgP + "Fees + slip paid", usd(s.fees)) + card(avgP + "Borrow paid", usd(s.borrow)) +
+    card("Min exposure m" + (K > 1 ? " (all seeds)" : ""), s.minM.toFixed(3)) + card(avgP + "Buy & hold", usd(bh.stats.final), cls(bh.stats.ret)) +
+    card(K > 1 ? "Halted seeds" : "Halted (cash) day", K > 1 ? s.halts + " / " + K : (s.haltedDay >= 0 ? "d" + s.haltedDay : "never")) +
+    card(K > 1 ? "Eq - floor (avg min / worst)" : "Min eq - floor", p.tip ? (K > 1 ? usd(s.minFloorGap) + " / " + usd(s.worstGap) : usd(s.minFloorGap)) : "n/a", p.tip ? (s.worstGap >= 0 ? "pos" : "neg") : "") +
+    card(avgP + "OOS Sharpe (2nd half)", s.oosSharpe.toFixed(3)) + card(avgP + "Turnover (ann., x E0)", s.turnoverAnn.toFixed(2)) +
+    card("Ledger residual (max)", s.resid.toExponential(2)) + card(K > 1 ? "Mean S_N" : "S_N", S[N].toPrecision(17));
   const rows = [];
-  const hdr = "<tr><th>Run (same OU path)</th><th>Final $</th><th>Return</th><th>Sharpe</th><th>MaxDD</th><th>R1</th><th>R2</th><th>R3</th><th>Flush</th><th>TIP</th><th>Short</th><th>Fees</th><th>Borrow</th><th>min m</th></tr>";
+  const hdr = "<tr><th>" + (K > 1 ? "Run (avg of " + K + " seeds)" : "Run (same OU path)") + "</th><th>Final $</th><th>Return</th><th>Sharpe</th><th>MaxDD</th><th>R1</th><th>R2</th><th>R3</th><th>Flush</th><th>TIP</th><th>Short</th><th>Fees</th><th>Borrow</th><th>min m</th></tr>";
   for (const cr of [0.3, 0.5]) for (const tp of [false, true]) {
     const q = runs[cr + "|" + tp].stats;
-    const stt = q.wipedEver ? "wiped d" + q.wipeStep : (q.shortAliveEnd ? "alive" : "flat");
+    const stt = K > 1 ? ("wiped " + q.wipes + "/" + K) : (q.wipedEver ? "wiped d" + q.wipeStep : (q.shortAliveEnd ? "alive" : "flat"));
     const hl = (cr === p.crashPrimary && tp === p.tip) ? ' style="background:#1f2a3a"' : "";
     rows.push("<tr" + hl + "><td>" + (cr * 100) + "% crash, TIP " + (tp ? "ON" : "OFF") + "</td><td>" + usd(q.final) + '</td><td class="' + cls(q.ret) + '">' + pct(q.ret) +
-      "</td><td>" + q.sharpe.toFixed(2) + "</td><td>" + pct(q.mdd) + "</td><td>" + q.r1 + "</td><td>" + q.r2 + "</td><td>" + q.r3 + "</td><td>" + q.flush + "</td><td>" + q.tipN +
+      "</td><td>" + q.sharpe.toFixed(2) + "</td><td>" + pct(q.mdd) + "</td><td>" + ct(q.r1) + "</td><td>" + ct(q.r2) + "</td><td>" + ct(q.r3) + "</td><td>" + ct(q.flush) + "</td><td>" + (K > 1 ? q.halts + "/" + K : q.tipN) +
       "</td><td>" + stt + "</td><td>" + usd(q.fees) + "</td><td>" + usd(q.borrow) + "</td><td>" + q.minM.toFixed(2) + "</td></tr>");
   }
   const b = bh.stats;
   rows.push("<tr><td>Buy & hold (all-in long)</td><td>" + usd(b.final) + '</td><td class="' + cls(b.ret) + '">' + pct(b.ret) + "</td><td>" + b.sharpe.toFixed(2) + "</td><td>" + pct(b.mdd) + "</td><td colspan=9></td></tr>");
   document.getElementById("cmp").innerHTML = hdr + rows.join("");
   let sum = 0; for (let t = 0; t <= N; t++) sum += S[t];
-  document.getElementById("foot").textContent = "Path check (compare with any other implementation): N=" + N + ", seed=" + p.seed + ", S_0=" + S[0].toPrecision(17) + ", S_N=" + S[N].toPrecision(17) + ", sum(S)=" + sum.toPrecision(17) + ". " +
-    "Skim: 1% off the running trough triggers; skim = base bps x (1+min(3,v_up)) when velocity is on. Right side of M is open: skim only, no cap, full refill on pullbacks. Overlay trims only on decay steps (m falling) and never while m = 1. TIP floor is a one-way ratchet (climbs with equity peaks, never resets down). Exposure fades smoothly to 0 as equity approaches the floor; zero exposure means 100% cash reserve (flat equity). If a price gap still takes equity to the floor, the breaker closes the long and the short into cash and holds flat for the rest of the path. No money is ever injected: each day, equity change = market PnL - fees - borrow (ledger residual card).";
-  document.getElementById("hdrinfo").textContent = "OU theta=" + p.theta.toPrecision(4) + "/d, exp(mu)=$" + fmtN(p.muUSD, 0) + ", sigma=" + (p.sigmaAnn * 100).toFixed(1) + "% ann., S0=$" + fmtN(p.S0, 0) + ", N=" + N + ", seed=" + p.seed;
+  document.getElementById("foot").textContent = (K > 1 ? "Mean path over " + K + " seeds; " : "") + "Path check (compare with any other implementation): N=" + N + ", seed=" + p.seed + ", S_0=" + S[0].toPrecision(17) + ", S_N=" + S[N].toPrecision(17) + ", sum(S)=" + sum.toPrecision(17) + ". " +
+    "Skim: 1% off the running trough triggers; skim = base bps x (1+min(3,v_up)) when velocity is on. Right side of M is open: skim only, no cap, full refill on pullbacks. Overlay trims only on decay steps (m falling) and never while m = 1. TIP floor is a one-way ratchet (climbs with equity peaks, never resets down). Exposure fades to 0 as equity approaches the floor along a logarithmic curve on the way down (TIPP down exp) and recovers along an exponential curve on the way up (TIPP up exp); zero exposure means 100% cash reserve (flat equity). If a price gap still takes equity to the floor, the breaker closes the long and the short into cash and holds flat for the rest of the path. No money is ever injected: each day, equity change = market PnL - fees - borrow (ledger residual card).";
+  document.getElementById("hdrinfo").textContent = "OU theta=" + p.theta.toPrecision(4) + "/d, exp(mu)=$" + fmtN(p.muUSD, 0) + ", sigma=" + (p.sigmaAnn * 100).toFixed(1) + "% ann., S0=$" + fmtN(p.S0, 0) + ", N=" + N + ", seed=" + p.seed + (K > 1 ? "  |  Avg of " + K + " seeds (" + sd[0] + " .. " + sd[K - 1] + ")" : "");
 }
 
 /* ---------- Adaptive Simulated Annealing (strategy params only; OU params, buckets, costs, toggles stay fixed) ---------- */
@@ -650,15 +681,24 @@ const SA_PARAMS = [
   { k: "steepWeight", lo: 0.0,  hi: 1.0,  q: 0.01 },
   { k: "shortLev",    lo: 0.1,  hi: 2.0,  q: 0.01 },
   { k: "decaySlope",  lo: 0.02, hi: 0.8,  q: 0.01 },
-  { k: "recovSlope",  lo: 0.01, hi: 0.5,  q: 0.01 }
+  { k: "recovSlope",  lo: 0.01, hi: 0.5,  q: 0.01 },
+  { k: "tipDownExp",  lo: 0.1,  hi: 8.0,  q: 0.1 },
+  { k: "tipUpExp",    lo: 0.1,  hi: 8.0,  q: 0.1 }
 ];
 const MIN_OOS_VOL = 0.01;   // OOS annualized vol below 1% (essentially parked in cash) earns no Sharpe credit
-function saScore(S, cand) {
-  const st = simulate(S, cand, cand.crashPrimary, cand.tip).stats;
-  if (!isFinite(st.oosSharpe) || !isFinite(st.turnoverAnn) || !isFinite(st.final) || st.final <= 0 || !(st.resid < 1e-6))
-    return { score: -1e9, sharpe: st.oosSharpe, turnover: st.turnoverAnn };
-  const sh = st.oosVolAnn >= MIN_OOS_VOL ? st.oosSharpe : 0;
-  return { score: sh - TURNOVER_PENALTY * st.turnoverAnn, sharpe: sh, turnover: st.turnoverAnn };
+/* mean objective across an ensemble of pre-generated OU paths (a single Float64Array path is accepted too) */
+function saScore(paths, cand) {
+  if (!Array.isArray(paths)) paths = [paths];
+  let sc = 0, sh = 0, to = 0, ret = 0, shF = 0, mdd = 0;
+  for (const S of paths) {
+    const st = simulate(S, cand, cand.crashPrimary, cand.tip).stats;
+    if (!isFinite(st.oosSharpe) || !isFinite(st.turnoverAnn) || !isFinite(st.final) || st.final <= 0 || !(st.resid < 1e-6))
+      return { score: -1e9, sharpe: st.oosSharpe, turnover: st.turnoverAnn, ret: NaN, sharpeFull: NaN, mdd: NaN };
+    const s1 = st.oosVolAnn >= MIN_OOS_VOL ? st.oosSharpe : 0;
+    sc += s1 - TURNOVER_PENALTY * st.turnoverAnn; sh += s1; to += st.turnoverAnn; ret += st.ret; shF += st.sharpe; mdd += st.mdd;
+  }
+  const K = paths.length;
+  return { score: sc / K, sharpe: sh / K, turnover: to / K, ret: ret / K, sharpeFull: shF / K, mdd: mdd / K };
 }
 let opt = null;
 function setOptLock(lock) {
@@ -666,10 +706,13 @@ function setOptLock(lock) {
 }
 function toggleOptimize() {
   if (opt && opt.running) { opt.cancel = true; return; }
-  const maxIter = 1500, CHUNK = 20, Tmin = 0.002, Tmax = 1.5, T0 = 0.8;
+  const maxIter = 1500, Tmin = 0.002, Tmax = 1.5, T0 = 0.8;
+  const K = clampK(p.numSims), CHUNK = Math.max(1, Math.floor(20 / Math.max(1, K / 2))), FRAME_MS = 12;
   const IMPROVE_EPS = 1e-4, W = 25, MAX_RESTARTS = 3;
   const N = Math.max(50, Math.min(1000, Math.round(p.N)));
-  const S = genPath(p.theta, Math.log(p.muUSD), p.sigmaAnn, p.S0, N, p.seed);
+  const trainSeeds = ensembleSeeds(Math.round(p.seed), K), validSeeds = ensembleSeeds(Math.round(p.seed), K, VALID_OFFSET);
+  const S = trainSeeds.map(sd => genPath(p.theta, Math.log(p.muUSD), p.sigmaAnn, p.S0, N, sd));   // pre-generated once
+  const t0opt = performance.now();
   const rnd = mulberry32((p.seed ^ 0x9E3779B9) >>> 0);
   const gauss = () => Math.sqrt(-2 * Math.log(1 - rnd())) * Math.cos(2 * Math.PI * rnd());
   const clampQ = (d, v) => { v = Math.min(d.hi, Math.max(d.lo, v)); return Math.min(d.hi, Math.max(d.lo, Math.round(v / d.q) * d.q)); };
@@ -689,8 +732,8 @@ function toggleOptimize() {
   const show = (head) => {
     el.textContent = (head ? head + "\n" : "") +
       "phase " + phase + "   iteration " + iter + " / " + maxIter + "   temperature T = " + T.toFixed(4) +
-      "   stagnant " + stagnant + "   accepted " + acc + "   restarts " + restarts +
-      "\nbest OOS Sharpe = " + f2(bestSharpe) + "   best objective = " + f2(bestScore) + "   best turnover(ann) = " + f2(bestTurnover) +
+      "   stagnant " + stagnant + "   accepted " + acc + "   restarts " + restarts + "   seeds K = " + K +
+      "\nbest OOS Sharpe (mean over K) = " + f2(bestSharpe) + "   best objective = " + f2(bestScore) + "   best turnover(ann) = " + f2(bestTurnover) +
       "\ncurrent objective = " + f2(curEv.score);
   };
   const considerBest = (cand, ev) => {
@@ -773,8 +816,15 @@ function toggleOptimize() {
     if (cancelled) { show("Cancelled. Parameters left unchanged."); return; }
     phase = "converged";
     for (const d of SA_PARAMS) p[d.k] = bestParams[d.k];
+    const tr = saScore(S, bestParams);
+    const VP = validSeeds.map(sd => genPath(p.theta, Math.log(p.muUSD), p.sigmaAnn, p.S0, N, sd));
+    const va = saScore(VP, bestParams);
+    opt.result = { train: tr, valid: va, best: Object.assign({}, bestParams), iter, restarts, ms: performance.now() - t0opt, K };
     syncAll(); recompute();
-    el.textContent = "Converged. Best parameters applied to all sliders; KPIs and charts refreshed.\n" +
+    const pc = v => isFinite(v) ? (v * 100).toFixed(2) + "%" : String(v);
+    el.textContent = "Converged in " + ((performance.now() - t0opt) / 1000).toFixed(2) + " s. Best parameters applied to all sliders; KPIs and charts refreshed.\n" +
+      "TRAIN (" + K + " seeds " + trainSeeds[0] + ".." + trainSeeds[K - 1] + "): objective " + f2(tr.score) + "  ret " + pc(tr.ret) + "  Sharpe " + f2(tr.sharpeFull) + "  maxDD " + pc(tr.mdd) + "\n" +
+      "UNSEEN (" + K + " seeds " + validSeeds[0] + ".." + validSeeds[K - 1] + "): objective " + f2(va.score) + "  ret " + pc(va.ret) + "  Sharpe " + f2(va.sharpeFull) + "  maxDD " + pc(va.mdd) + "\n" +
       "phase " + phase + "   iterations " + iter + " / " + maxIter + "   final T = " + T.toFixed(4) +
       "   stagnant " + stagnant + "   accepted " + acc + "   restarts " + restarts +
       "\nbest OOS Sharpe = " + f2(bestSharpe) + "   turnover (ann., x equity) = " + f2(bestTurnover) + "   objective = " + f2(bestScore) +
@@ -784,7 +834,8 @@ function toggleOptimize() {
   function step() {
     if (me.cancel) { finish(true); return; }
     try {
-      const end = Math.min(maxIter, iter + CHUNK);
+      const tStart = performance.now();
+      let end = Math.min(maxIter, iter + CHUNK);
       for (; iter < end; ) {
         iter++;
         const cand = propose();
@@ -795,6 +846,7 @@ function toggleOptimize() {
         adaptCool();
         maybePhase();
         if (stopped || iter >= maxIter) break;
+        if (iter >= end && performance.now() - tStart < FRAME_MS) end = Math.min(maxIter, iter + CHUNK);   // fill the frame budget
       }
       if (stopped || iter >= maxIter) { finish(false); return; }
       show("Optimizing...");
@@ -809,6 +861,56 @@ function toggleOptimize() {
 }
 
 
+/* ---------- multi-seed ensemble: pointwise-averaged series and averaged KPIs ---------- */
+const AVG_SERIES = ["eq", "L", "SE", "R", "m", "anchor", "w", "Phi", "Plo", "floor", "dd", "fade"];
+function meanArr(list, key, N) {
+  const out = new Float64Array(N + 1), K = list.length;
+  for (const o of list) { const a = o[key]; for (let t = 0; t <= N; t++) out[t] += a[t]; }
+  for (let t = 0; t <= N; t++) out[t] /= K;
+  return out;
+}
+function avgStats(list) {
+  const K = list.length;
+  if (K === 1) return Object.assign({ K: 1, halts: list[0].haltedDay >= 0 ? 1 : 0, wipes: list[0].wipedEver ? 1 : 0, worstGap: list[0].minFloorGap }, list[0]);
+  const out = { K };
+  for (const k in list[0]) {
+    const v = list[0][k];
+    if (typeof v === "number") { let sum = 0; for (const s of list) sum += s[k]; out[k] = sum / K; }
+  }
+  out.resid = Math.max(...list.map(s => s.resid));
+  out.minM = Math.min(...list.map(s => s.minM));
+  out.worstGap = Math.min(...list.map(s => s.minFloorGap));
+  out.halts = list.filter(s => s.haltedDay >= 0).length;
+  out.wipes = list.filter(s => s.wipedEver).length;
+  out.alive = list.filter(s => s.shortAliveEnd).length;
+  out.haltedDay = -1; out.wipedEver = out.wipes > 0; out.shortAliveEnd = out.alive > 0;
+  return out;
+}
+function averageRuns(list, N) {
+  if (list.length === 1) { const o = list[0]; o.stats = avgStats([o.stats]); return o; }
+  const o = { mark3: [], markFlush: [], markTip: [] };
+  for (const k of AVG_SERIES) o[k] = meanArr(list, k, N);
+  o.stats = avgStats(list.map(r => r.stats));
+  return o;
+}
+function runEnsemble(q, seeds, N) {
+  const per = { "0.3|false": [], "0.3|true": [], "0.5|false": [], "0.5|true": [] }, bhs = [], paths = [];
+  for (const sd of seeds) {
+    const S = genPath(q.theta, Math.log(q.muUSD), q.sigmaAnn, q.S0, N, sd); paths.push(S);
+    for (const cr of [0.3, 0.5]) for (const tp of [false, true]) per[cr + "|" + tp].push(simulate(S, q, cr, tp));
+    bhs.push(buyHold(S, q.long + q.short + q.reserve));
+  }
+  const runs = {}; for (const k in per) runs[k] = averageRuns(per[k], N);
+  let bh;
+  if (bhs.length === 1) bh = bhs[0];
+  else {
+    bh = { eq: meanArr(bhs, "eq", N), dd: meanArr(bhs, "dd", N), stats: {} };
+    for (const k of ["final", "ret", "sharpe", "mdd"]) { let sm = 0; for (const b of bhs) sm += b.stats[k]; bh.stats[k] = sm / bhs.length; }
+  }
+  const S = paths.length === 1 ? paths[0] : (() => { const a = new Float64Array(N + 1); for (const P of paths) for (let t = 0; t <= N; t++) a[t] += P[t]; for (let t = 0; t <= N; t++) a[t] /= paths.length; return a; })();
+  return { S, runs, bh, per, paths };
+}
+
 let pending = false;
 function schedule() { if (pending) return; pending = true; requestAnimationFrame(recompute); }
 function recompute() {
@@ -817,10 +919,9 @@ function recompute() {
   try {
     document.getElementById("err").style.display = "none";
     const N = Math.max(50, Math.min(1000, Math.round(p.N)));
-    const S = genPath(p.theta, Math.log(p.muUSD), p.sigmaAnn, p.S0, N, p.seed);
-    const runs = {};
-    for (const cr of [0.3, 0.5]) for (const tp of [false, true]) runs[cr + "|" + tp] = simulate(S, p, cr, tp);
-    cur = { S, N, runs, prim: p.crashPrimary + "|" + p.tip, bh: buyHold(S, p.long + p.short + p.reserve) };
+    const K = clampK(p.numSims), seeds = ensembleSeeds(Math.round(p.seed), K);
+    const ens = runEnsemble(p, seeds, N);
+    cur = { S: ens.S, N, runs: ens.runs, prim: p.crashPrimary + "|" + p.tip, bh: ens.bh, K, seeds };
     renderReadouts(); drawAll();
     document.getElementById("hdrinfo").textContent += "  |  update " + (performance.now() - t0).toFixed(1) + " ms";
   } catch (e) {
