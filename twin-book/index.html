@@ -1,1 +1,431 @@
-PLACEHOLDER
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Twin Book — Long + Short Ladder</title>
+<meta name="description" content="Twin Book: one fully-funded long and a short ladder. BSM cone with ITM/OTM bands, gradient sliders, pair-cover locks.">
+<style>
+:root {
+  --bg: #101614;
+  --surface: #18211d;
+  --fg: #e8efe9;
+  --muted: #8a9a92;
+  --line: #2a3a34;
+  --gain: #1f9d62;
+  --gainsoft: #1f9d6233;
+  --loss: #d24b4b;
+  --losssoft: #d24b4b33;
+  --accent: #5ee0a0;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--bg); color: var(--fg); font-family: "IBM Plex Sans", system-ui, -apple-system, sans-serif; }
+body { min-height: 100vh; }
+header { padding: 1.25rem 1.25rem 0.5rem; max-width: 1200px; margin: 0 auto; }
+.kicker { font-size: 0.72rem; letter-spacing: 0.14em; text-transform: uppercase; color: var(--muted); margin: 0 0 0.4rem; }
+h1 { font-size: 2rem; margin: 0 0 0.6rem; font-weight: 600; }
+.lede { color: var(--muted); max-width: 62ch; line-height: 1.5; margin: 0 0 1.25rem; font-size: 0.95rem; }
+main { max-width: 1200px; margin: 0 auto; padding: 0 1.25rem 2rem; display: grid; gap: 1rem; }
+@media (min-width: 900px) {
+  main { grid-template-columns: 1.4fr 0.9fr; align-items: start; }
+  .chart-card { position: sticky; top: 1rem; }
+}
+.card { background: var(--surface); border-radius: 14px; padding: 1rem; border: 1px solid var(--line); }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; margin-bottom: 0.8rem; }
+@media (min-width: 640px) { .stats { grid-template-columns: repeat(4, 1fr); } }
+.stat { background: #121a16; border-radius: 10px; padding: 0.7rem 0.75rem; }
+.stat .label { font-size: 0.72rem; color: var(--muted); }
+.stat .value { font-size: 1.25rem; font-weight: 600; margin-top: 0.15rem; }
+.stat .value.gain { color: var(--gain); }
+.stat .value.loss { color: var(--loss); }
+.stat .sub { font-size: 0.72rem; color: var(--muted); }
+canvas { width: 100%; height: 320px; display: block; border-radius: 8px; background: #0e1512; }
+.toggles { display: flex; gap: 0.5rem; margin-top: 0.6rem; flex-wrap: wrap; }
+.toggles button { background: #121a16; color: var(--fg); border: 1px solid var(--line); border-radius: 999px; padding: 0.35rem 0.8rem; font-size: 0.8rem; cursor: pointer; }
+.toggles button.active { background: var(--gain); color: #06140c; border-color: var(--gain); }
+.toggles button.otm.active { background: var(--loss); color: #1a0808; border-color: var(--loss); }
+.presets { display: flex; gap: 0.5rem; margin-bottom: 1rem; flex-wrap: wrap; }
+.presets button { background: #121a16; color: var(--fg); border: 1px solid var(--line); border-radius: 999px; padding: 0.4rem 0.9rem; font-size: 0.85rem; cursor: pointer; }
+.presets button.active { background: #e8efe9; color: #101614; }
+.slider-row { margin-bottom: 1rem; }
+.slider-row label { display: flex; justify-content: space-between; font-size: 0.85rem; margin-bottom: 0.25rem; }
+.slider-row .hint { font-size: 0.72rem; color: var(--muted); margin-top: 0.2rem; }
+input[type=range] { width: 100%; height: 6px; -webkit-appearance: none; appearance: none; background: var(--track, linear-gradient(90deg, #d24b4b, #8a9a62, #1f9d62)); border-radius: 999px; outline: none; }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; border-radius: 50%; background: #fff; cursor: pointer; box-shadow: 0 0 0 2px #101614; }
+.ladder { margin-top: 1rem; font-size: 0.8rem; }
+.ladder table { width: 100%; border-collapse: collapse; }
+.ladder th, .ladder td { text-align: left; padding: 0.3rem 0.4rem; border-bottom: 1px solid var(--line); }
+.ladder th { color: var(--muted); font-weight: 500; }
+.footer { text-align: center; padding: 1rem; color: var(--muted); font-size: 0.75rem; }
+</style>
+</head>
+<body>
+<header>
+  <p class="kicker">Two accounts, one cone</p>
+  <h1>Twin Book</h1>
+  <p class="lede">The long account only buys, fully funded, no margin. The short account only sells. You open both at spot. If price drops, you sell one more short per rung until the short quantity is larger than the long. If price recovers, you cover the short below the market and the one above it, at the highest price where those two still net a profit after fees and swap. Closed rungs can be sold again if price falls back through them.</p>
+</header>
+<main>
+  <section class="card chart-card">
+    <div class="stats" id="stats"></div>
+    <canvas id="cone" width="640" height="380"></canvas>
+    <div class="toggles" id="toggles" hidden>
+      <button data-band="both" class="active">Both</button>
+      <button data-band="itm">In the money</button>
+      <button data-band="otm" class="otm">Out of the money</button>
+    </div>
+  </section>
+  <section class="card">
+    <div class="presets" id="presets">
+      <button data-preset="baseline" class="active">Baseline</button>
+      <button data-preset="calm">Calm drift</button>
+      <button data-preset="rough">Rough tape</button>
+    </div>
+    <div id="sliders"></div>
+    <div class="ladder" id="ladder"></div>
+  </section>
+</main>
+<div class="footer">Twin Book · long + short ladder · BSM cone</div>
+<script>
+const S0 = 100;
+const PRESETS = {
+  baseline: { vol: 0.22, drift: 0.05, horizon: 60, shortFrac: 0.34, gridStep: 0.05, fee: 0.001, swap: 0.00015, minProfit: 0.001 },
+  calm:     { vol: 0.12, drift: 0.08, horizon: 90, shortFrac: 0.28, gridStep: 0.04, fee: 0.001, swap: 0.0001,  minProfit: 0.001 },
+  rough:    { vol: 0.40, drift: -0.05, horizon: 45, shortFrac: 0.45, gridStep: 0.07, fee: 0.0015, swap: 0.00025, minProfit: 0.002 }
+};
+const SLIDERS = [
+  { key: 'vol', label: 'Volatility', min: 0.08, max: 0.60, step: 0.01, fmt: v => Math.round(v*100)+'%', hint: 'Annualized width of the cone.' },
+  { key: 'drift', label: 'Drift', min: -0.20, max: 0.30, step: 0.01, fmt: v => (v>=0?'+':'')+Math.round(v*100)+'%', hint: 'Annualized real-world drift μ. Not the risk-free rate.' },
+  { key: 'horizon', label: 'Horizon', min: 15, max: 180, step: 1, fmt: v => Math.round(v)+' days', hint: 'Both books are marked here. The long pays its exit fee at the end.' },
+  { key: 'shortFrac', label: 'Short size', min: 0.15, max: 0.60, step: 0.01, fmt: v => Math.round(v*100)+'% of long', hint: 'Each short is this fraction of the long. Net short when n × fraction > 1.' },
+  { key: 'gridStep', label: 'Rung step', min: 0.02, max: 0.12, step: 0.005, fmt: v => (v*100).toFixed(1)+'%', hint: 'Geometric drop between short rungs.' },
+  { key: 'fee', label: 'Fee', min: 0.0002, max: 0.005, step: 0.0001, fmt: v => (v*100).toFixed(2)+'%', hint: 'Open and close fee on both books. Default 0.1%.' },
+  { key: 'swap', label: 'Swap', min: 0, max: 0.001, step: 0.00005, fmt: v => (v*10000).toFixed(1)+' bp/day', hint: 'Daily financing cost on open shorts only.' },
+  { key: 'minProfit', label: 'Min lock', min: 0, max: 0.01, step: 0.0005, fmt: v => (v*100).toFixed(2)+'%', hint: 'Minimum net profit (of notional) required to cover a straddling pair.' }
+];
+let params = { ...PRESETS.baseline };
+let band = 'both';
+let model = null;
+
+function shortsToBeNetShort(frac) {
+  return Math.floor((1 + 1e-9) / frac) + 1;
+}
+function buildLevels(s0, step, n) {
+  const levels = [];
+  for (let k = 0; k < n; k++) levels.push(s0 * Math.pow(1 - step, k));
+  return levels;
+}
+function pairCoverCeiling(lo, hi, fee, swapPerDay, daysHeld, minProfitFrac) {
+  const notional = lo + hi;
+  const feeCost = 2 * fee * notional;
+  const swapCost = swapPerDay * daysHeld * notional;
+  const minLock = minProfitFrac * notional;
+  const rhs = lo + hi - feeCost - swapCost - minLock;
+  const pStar = rhs / 2;
+  return Math.max(0, pStar);
+}
+function runBookCorrect(path, p) {
+  const n = shortsToBeNetShort(p.shortFrac);
+  const levels = buildLevels(S0, p.gridStep, n);
+  const shortQty = p.shortFrac;
+  const openShorts = [];
+  let cash = 0;
+  cash -= S0 * (1 + p.fee);
+  const dt = p.horizon / Math.max(1, path.length - 1);
+  for (let t = 0; t < path.length; t++) {
+    const px = path[t];
+    const days = t * dt;
+    while (openShorts.length < n && px <= levels[openShorts.length]) {
+      const entry = levels[openShorts.length];
+      openShorts.push({ entry, openedAt: days });
+      cash += entry * shortQty * (1 - p.fee);
+    }
+    if (openShorts.length >= 2) {
+      openShorts.sort((a,b) => a.entry - b.entry);
+      let i = 0;
+      while (i < openShorts.length - 1) {
+        const lo = openShorts[i];
+        const hi = openShorts[i+1];
+        if (lo.entry < px && px <= hi.entry) {
+          const heldLo = days - lo.openedAt;
+          const heldHi = days - hi.openedAt;
+          const ceiling = pairCoverCeiling(lo.entry, hi.entry, p.fee, p.swap, (heldLo+heldHi)/2, p.minProfit);
+          if (px <= ceiling && ceiling >= lo.entry) {
+            cash -= px * shortQty * (1 + p.fee);
+            cash -= px * shortQty * (1 + p.fee);
+            cash -= p.swap * heldLo * lo.entry * shortQty;
+            cash -= p.swap * heldHi * hi.entry * shortQty;
+            openShorts.splice(i, 2);
+            continue;
+          }
+        }
+        i++;
+      }
+    }
+  }
+  const final = path[path.length - 1];
+  const days = p.horizon;
+  cash += final * (1 - p.fee);
+  for (const s of openShorts) {
+    const held = days - s.openedAt;
+    cash -= final * shortQty * (1 + p.fee);
+    cash -= p.swap * held * s.entry * shortQty;
+  }
+  return cash;
+}
+function gbmPath(mu, sigma, T, steps, z) {
+  const path = new Array(steps);
+  path[0] = S0;
+  const dt = T / (steps - 1);
+  const drift = (mu - 0.5 * sigma * sigma) * dt;
+  const vol = sigma * Math.sqrt(dt);
+  let logS = Math.log(S0);
+  for (let i = 1; i < steps; i++) {
+    logS += drift + vol * z[i];
+    path[i] = Math.exp(logS);
+  }
+  return path;
+}
+function boxMuller(n, seed) {
+  const out = new Float64Array(n);
+  let s = seed >>> 0;
+  function rand() { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; }
+  for (let i = 0; i < n; i += 2) {
+    const u = Math.max(1e-12, rand());
+    const v = rand();
+    const r = Math.sqrt(-2 * Math.log(u));
+    const th = 2 * Math.PI * v;
+    out[i] = r * Math.cos(th);
+    if (i + 1 < n) out[i+1] = r * Math.sin(th);
+  }
+  return out;
+}
+function simulateCone(p, nPaths = 180, nSteps = 80) {
+  const T = p.horizon / 365;
+  const zs = [];
+  for (let i = 0; i < nPaths; i++) zs.push(boxMuller(nSteps, 0xA11CE + i * 997));
+  const paths = zs.map(z => gbmPath(p.drift, p.vol, T, nSteps, z));
+  const pnls = paths.map(path => runBookCorrect(path, p));
+  const itm = pnls.map(x => x > 0);
+  const itmMin = new Array(nSteps).fill(Infinity), itmMax = new Array(nSteps).fill(-Infinity);
+  const otmMin = new Array(nSteps).fill(Infinity), otmMax = new Array(nSteps).fill(-Infinity);
+  for (let t = 0; t < nSteps; t++) {
+    for (let i = 0; i < nPaths; i++) {
+      const px = paths[i][t];
+      if (itm[i]) { if (px < itmMin[t]) itmMin[t] = px; if (px > itmMax[t]) itmMax[t] = px; }
+      else { if (px < otmMin[t]) otmMin[t] = px; if (px > otmMax[t]) otmMax[t] = px; }
+    }
+  }
+  let overlap = false;
+  for (let t = 1; t < nSteps; t++) {
+    if (itmMax[t] > otmMin[t] && otmMax[t] > itmMin[t]) { overlap = true; break; }
+  }
+  const pitm = itm.filter(Boolean).length / nPaths;
+  const sorted = [...pnls].sort((a,b)=>a-b);
+  const expected = pnls.reduce((a,b)=>a+b,0) / nPaths;
+  const median = sorted[Math.floor(nPaths/2)];
+  const p05 = sorted[Math.floor(nPaths*0.05)];
+  const p95 = sorted[Math.floor(nPaths*0.95)];
+  return { paths, itm, itmMin, itmMax, otmMin, otmMax, overlap, pitm, expected, median, p05, p95, pnls };
+}
+function bsmCone(mu, sigma, T, steps) {
+  const upper = [], lower = [];
+  const dt = T / (steps - 1);
+  for (let i = 0; i < steps; i++) {
+    const t = i * dt;
+    const m = Math.log(S0) + (mu - 0.5*sigma*sigma)*t;
+    const s = sigma * Math.sqrt(t);
+    const z = 1.64485;
+    upper.push(Math.exp(m + z*s));
+    lower.push(Math.exp(m - z*s));
+  }
+  return { upper, lower };
+}
+function draw() {
+  if (!model) return;
+  const canvas = document.getElementById('cone');
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const nSteps = model.paths[0].length;
+  const all = model.paths.flat();
+  const yMin = Math.min(...all, ...model.itmMin, ...model.otmMin) * 0.95;
+  const yMax = Math.max(...all, ...model.itmMax, ...model.otmMax) * 1.05;
+  const xOf = t => 40 + (t / (nSteps-1)) * (w - 50);
+  const yOf = px => h - 30 - ((Math.log(px) - Math.log(yMin)) / (Math.log(yMax) - Math.log(yMin))) * (h - 50);
+  ctx.globalAlpha = 0.12;
+  for (let i = 0; i < model.paths.length; i++) {
+    const path = model.paths[i];
+    const isItm = model.itm[i];
+    if (band === 'itm' && !isItm) continue;
+    if (band === 'otm' && isItm) continue;
+    ctx.beginPath();
+    ctx.strokeStyle = isItm ? '#1f9d62' : '#d24b4b';
+    for (let t = 0; t < nSteps; t++) {
+      const x = xOf(t), y = yOf(path[t]);
+      if (t === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  function strokeBand(minA, maxA, color) {
+    ctx.beginPath();
+    for (let t = 0; t < nSteps; t++) {
+      const x = xOf(t), y = yOf(maxA[t]);
+      if (t === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    for (let t = nSteps-1; t >= 0; t--) {
+      ctx.lineTo(xOf(t), yOf(minA[t]));
+    }
+    ctx.closePath();
+    ctx.fillStyle = color;
+    ctx.globalAlpha = 0.18;
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (let t = 0; t < nSteps; t++) { const x=xOf(t), y=yOf(maxA[t]); if(t===0)ctx.moveTo(x,y); else ctx.lineTo(x,y); }
+    ctx.stroke();
+    ctx.beginPath();
+    for (let t = 0; t < nSteps; t++) { const x=xOf(t), y=yOf(minA[t]); if(t===0)ctx.moveTo(x,y); else ctx.lineTo(x,y); }
+    ctx.stroke();
+  }
+  if (band !== 'otm') strokeBand(model.itmMin, model.itmMax, '#1f9d62');
+  if (band !== 'itm') strokeBand(model.otmMin, model.otmMax, '#d24b4b');
+  const cone = bsmCone(params.drift, params.vol, params.horizon/365, nSteps);
+  ctx.setLineDash([4, 4]);
+  ctx.strokeStyle = '#8a9a92';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let t = 0; t < nSteps; t++) { const x=xOf(t), y=yOf(cone.upper[t]); if(t===0)ctx.moveTo(x,y); else ctx.lineTo(x,y); }
+  ctx.stroke();
+  ctx.beginPath();
+  for (let t = 0; t < nSteps; t++) { const x=xOf(t), y=yOf(cone.lower[t]); if(t===0)ctx.moveTo(x,y); else ctx.lineTo(x,y); }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#8a9a92';
+  ctx.font = '11px system-ui';
+  ctx.fillText('90% BSM', xOf(2), yOf(cone.upper[2]) - 4);
+  ctx.fillStyle = '#8a9a92';
+  ctx.font = '10px system-ui';
+  ctx.fillText(yMax.toFixed(0), 4, 14);
+  ctx.fillText(S0.toFixed(0), 4, yOf(S0)+3);
+  ctx.fillText(yMin.toFixed(0), 4, h-18);
+}
+function renderStats() {
+  if (!model) return;
+  const book = 10000;
+  const scale = book / S0;
+  const e = model.expected * scale;
+  const m = model.median * scale;
+  const lo = model.p05 * scale;
+  const hi = model.p95 * scale;
+  document.getElementById('stats').innerHTML = `
+    <div class="stat"><div class="label">In the money</div><div class="value gain">${Math.round(model.pitm*100)}%</div></div>
+    <div class="stat"><div class="label">Expected</div><div class="value ${e>=0?'gain':'loss'}">${e>=0?'+':''}${(e/book*100).toFixed(1)}%</div><div class="sub">$${e.toFixed(0)}</div></div>
+    <div class="stat"><div class="label">Median</div><div class="value ${m>=0?'gain':'loss'}">${m>=0?'+':''}${(m/book*100).toFixed(1)}%</div></div>
+    <div class="stat"><div class="label">5th to 95th</div><div class="value">${(lo/book*100).toFixed(0)}% · ${(hi/book*100).toFixed(0)}%</div></div>
+  `;
+  const toggles = document.getElementById('toggles');
+  if (model.overlap) { toggles.hidden = false; } else { toggles.hidden = true; band = 'both'; }
+}
+function renderLadder() {
+  const n = shortsToBeNetShort(params.shortFrac);
+  const levels = buildLevels(S0, params.gridStep, n);
+  let html = '<table><thead><tr><th>Rung</th><th>Entry</th><th>Qty</th><th>Illustrative lock</th></tr></thead><tbody>';
+  for (let i = 0; i < Math.min(n, 6); i++) {
+    const entry = levels[i];
+    const next = i+1 < n ? levels[i+1] : entry * (1 - params.gridStep);
+    const ceil = pairCoverCeiling(next, entry, params.fee, params.swap, 5, params.minProfit);
+    html += `<tr><td>${i}</td><td>${entry.toFixed(1)}</td><td>${params.shortFrac.toFixed(2)}</td><td>${ceil.toFixed(1)}</td></tr>`;
+  }
+  html += '</tbody></table>';
+  html += `<div class="hint" style="margin-top:0.4rem;color:var(--muted);font-size:0.72rem">Net short after ${n} rungs (${(n*params.shortFrac).toFixed(2)}× long).</div>`;
+  document.getElementById('ladder').innerHTML = html;
+}
+function scoreColor(score, minS, maxS) {
+  const t = Math.max(0, Math.min(1, (score - minS) / (maxS - minS || 1)));
+  const r = Math.round(210 - t * 180);
+  const g = Math.round(40 + t * 120);
+  const b = Math.round(50 - t * 20);
+  return `rgb(${r},${g},${b})`;
+}
+function updateGradients() {
+  for (const s of SLIDERS) {
+    const samples = 8;
+    const scores = [];
+    for (let i = 0; i < samples; i++) {
+      const v = s.min + (s.max - s.min) * (i / (samples-1));
+      const trial = { ...params, [s.key]: v };
+      const T = trial.horizon / 365;
+      const z = boxMuller(40, 42);
+      const path = gbmPath(trial.drift, trial.vol, T, 40, z);
+      const pnl = runBookCorrect(path, trial);
+      scores.push(pnl);
+    }
+    const minS = Math.min(...scores), maxS = Math.max(...scores);
+    const stops = scores.map((sc, i) => {
+      const pos = (i / (samples-1)) * 100;
+      return `${scoreColor(sc, minS, maxS)} ${pos}%`;
+    }).join(', ');
+    const input = document.querySelector(`input[data-key="${s.key}"]`);
+    if (input) input.style.setProperty('--track', `linear-gradient(90deg, ${stops})`);
+  }
+}
+function renderSliders() {
+  const root = document.getElementById('sliders');
+  root.innerHTML = SLIDERS.map(s => `
+    <div class="slider-row">
+      <label><span>${s.label}</span><span>${s.fmt(params[s.key])}</span></label>
+      <input type="range" data-key="${s.key}" min="${s.min}" max="${s.max}" step="${s.step}" value="${params[s.key]}">
+      <div class="hint">${s.hint}</div>
+    </div>
+  `).join('');
+  root.querySelectorAll('input').forEach(input => {
+    input.addEventListener('input', e => {
+      const key = e.target.dataset.key;
+      params[key] = parseFloat(e.target.value);
+      e.target.parentElement.querySelector('label span:last-child').textContent = SLIDERS.find(s=>s.key===key).fmt(params[key]);
+      schedule();
+    });
+  });
+  updateGradients();
+}
+let timer = null;
+function schedule() {
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    model = simulateCone(params);
+    renderStats();
+    renderLadder();
+    draw();
+    updateGradients();
+  }, 60);
+}
+function applyPreset(name) {
+  params = { ...PRESETS[name] };
+  document.querySelectorAll('.presets button').forEach(b => b.classList.toggle('active', b.dataset.preset === name));
+  renderSliders();
+  schedule();
+}
+document.getElementById('presets').addEventListener('click', e => {
+  const btn = e.target.closest('button');
+  if (btn) applyPreset(btn.dataset.preset);
+});
+document.getElementById('toggles').addEventListener('click', e => {
+  const btn = e.target.closest('button');
+  if (!btn) return;
+  band = btn.dataset.band;
+  document.querySelectorAll('#toggles button').forEach(b => b.classList.toggle('active', b === btn));
+  draw();
+});
+window.addEventListener('resize', () => { if (model) draw(); });
+renderSliders();
+schedule();
+</script>
+</body>
+</html>
