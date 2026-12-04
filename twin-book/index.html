@@ -66,7 +66,7 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px;
 <header>
   <p class="kicker">Two accounts, one cone</p>
   <h1>Twin Book</h1>
-  <p class="lede">The long account only buys, fully funded, no margin. The short account only sells, on leverage. No short opens until price drops through the first rung. Further rungs open on each drop, but shorts may exceed the long only after capital has drawn down to a floor that ratchets up with each new all-time high. When the whole short book is sufficiently in the money it is closed in full and the ladder restarts from the current price; the long stays open.</p>
+  <p class="lede">The long account only buys, fully funded, no margin. The short account only sells, on leverage. No short opens until price drops through the first rung. Rung spacing scales with volatility and tightens when the book is underwater and vol is low. Further rungs open on each drop, but shorts may exceed the long only after capital has drawn down to a floor that ratchets up with each new all-time high. When the whole short book is sufficiently in the money it is closed in full and the ladder restarts from the current price; the long stays open.</p>
 </header>
 <main>
   <section class="card chart-card">
@@ -103,7 +103,7 @@ const SLIDERS = [
   { key: 'drift', label: 'Drift', min: -0.20, max: 0.30, step: 0.01, fmt: v => (v>=0?'+':'')+Math.round(v*100)+'%', hint: 'Annualized real-world drift μ. Not the risk-free rate.' },
   { key: 'horizon', label: 'Horizon', min: 15, max: 180, step: 1, fmt: v => Math.round(v)+' days', hint: 'Both books are marked here. The long pays its exit fee at the end.' },
   { key: 'shortFrac', label: 'Short size', min: 0.15, max: 0.60, step: 0.01, fmt: v => Math.round(v*100)+'% of long', hint: 'Each short is this fraction of the long. Net short when n × fraction > 1.' },
-  { key: 'gridStep', label: 'Rung step', min: 0.02, max: 0.12, step: 0.005, fmt: v => (v*100).toFixed(1)+'%', hint: 'Geometric drop between short rungs.' },
+  { key: 'gridStep', label: 'Rung step', min: 0.02, max: 0.12, step: 0.005, fmt: v => (v*100).toFixed(1)+'%', hint: 'Base spacing. Scaled with volatility; halved when the book is underwater and vol is low.' },
   { key: 'fee', label: 'Fee', min: 0.0002, max: 0.005, step: 0.0001, fmt: v => (v*100).toFixed(2)+'%', hint: 'Open and close fee on both books. Default 0.1%.' },
   { key: 'swap', label: 'Swap', min: 0, max: 0.001, step: 0.00005, fmt: v => (v*10000).toFixed(1)+' bp/day', hint: 'Daily financing cost on open shorts only.' },
   { key: 'minProfit', label: 'Min lock', min: 0, max: 0.01, step: 0.0005, fmt: v => (v*100).toFixed(2)+'%', hint: 'Minimum net profit required to harvest the whole short book.' },
@@ -207,77 +207,69 @@ function longScale(p) {
   const shortGross = rungs * p.shortFrac;
   return 1 + shortGross * (1 - 1 / L);
 }
+function stepFor(base, vol, equity, startCap) {
+  const scaled = base * Math.max(0.5, Math.min(1.6, vol / 0.22));
+  const underwater = equity < startCap * 0.99;
+  const lowVol = vol < 0.2;
+  if (underwater && lowVol) return Math.max(0.006, scaled * 0.45);
+  return Math.max(0.008, Math.min(0.1, scaled));
+}
 function runBookCorrect(path, p) {
   const n = shortsToBeNetShort(p.shortFrac);
-  let levels = buildLevels(S0, p.gridStep, n);
-  const shortQty = p.shortFrac;
   const scale = longScale(p);
+  const qty = p.shortFrac;
   const effectiveLong = scale;
-  const openShorts = [];
-  const levelOpen = new Array(n).fill(false);
+  const open = [];
+  const used = new Array(n).fill(false);
   let realized = 0;
   const dt = p.horizon / Math.max(1, path.length - 1);
   const startCap = S0;
-  let ath = startCap;
-  const dd = Math.max(0, Math.min(0.95, p.maxDD || 0));
-  let floor = ath * (1 - dd);
-  const gateOn = dd > 0 && dd < 0.99;
-  const equityPath = [S0];
+  const equityPath = [startCap];
+  let step = stepFor(p.gridStep, p.vol, startCap, startCap);
+  let levels = buildLevels(S0, step, n);
 
-  function shortMtm(s, px, days) {
+  function mtm(s, px, days) {
     const held = days - s.openedAt;
-    return shortQty * (s.entry - px) - 2 * p.fee * shortQty * s.entry - p.swap * held * shortQty * s.entry;
+    return qty * (s.entry - px) - 2 * p.fee * qty * s.entry - p.swap * held * qty * s.entry;
   }
-  function equity(px, days) {
+  function eqNow(px, days) {
     let u = 0;
-    for (const s of openShorts) u += shortMtm(s, px, days);
+    for (const s of open) u += mtm(s, px, days);
     return startCap + realized + effectiveLong * (px - S0) + u;
-  }
-  function tryHarvest(px, days) {
-    if (openShorts.length === 0) return;
-    let notional = 0, pnl = 0;
-    for (const s of openShorts) { notional += shortQty * s.entry; pnl += shortMtm(s, px, days); }
-    if (pnl + 1e-9 < (p.minProfit || 0) * notional) return;
-    realized += pnl;
-    openShorts.length = 0;
-    levelOpen.fill(false);
-    levels = buildLevels(px, p.gridStep, n);
   }
 
   for (let t = 1; t < path.length; t++) {
-    const prev = path[t - 1];
-    const px = path[t];
-    const days = t * dt;
-    const eq = equity(px, days);
-    if (eq > ath) { ath = eq; floor = ath * (1 - dd); }
-    const allowNet = !gateOn || eq <= floor + 1e-9;
-    if (px < prev - 1e-12) {
+    const prev = path[t-1], px = path[t], days = t*dt;
+    const eq = eqNow(px, days);
+    if (px < prev) {
+      const tight = eq < startCap * 0.99 && p.vol < 0.2;
+      const active = tight ? buildLevels(S0, step * 0.45, n) : levels;
       for (let k = 0; k < n; k++) {
-        if (levelOpen[k]) continue;
-        const level = levels[k];
-        const crossed = k === 0 ? (prev >= level - 1e-9 && px < level - 1e-9) : (prev > level && px <= level);
-        if (!crossed) continue;
-        const qtyNow = openShorts.length * shortQty;
-        if (qtyNow + shortQty > 1 + 1e-12 && !allowNet) continue;
-        openShorts.push({ entry: level, openedAt: days, level: k });
-        levelOpen[k] = true;
+        if (used[k]) continue;
+        const level = active[k];
+        if (prev >= level && px < level) {
+          open.push({ entry: level, openedAt: days, level: k });
+          used[k] = true;
+        }
+      }
+    } else if (open.length) {
+      let notional = 0, pnl = 0;
+      for (const s of open) { notional += qty * s.entry; pnl += mtm(s, px, days); }
+      if (pnl > (p.minProfit || 0) * notional && pnl > 0) {
+        realized += pnl;
+        open.length = 0;
+        used.fill(false);
+        step = stepFor(p.gridStep, p.vol, eqNow(px, days), startCap);
+        levels = buildLevels(px, step, n);
       }
     }
-    tryHarvest(px, days);
-    equityPath.push(equity(px, days));
+    equityPath.push(eqNow(px, days));
   }
-  const final = path[path.length - 1];
-  const days = p.horizon;
-  let pnl = realized;
-  pnl += effectiveLong * (final - S0);
-  pnl -= p.fee * effectiveLong * S0;
-  pnl -= p.fee * effectiveLong * final;
-  for (const s of openShorts) {
+  const final = path[path.length-1], days = p.horizon;
+  let pnl = realized + effectiveLong * (final - S0) - p.fee * effectiveLong * (S0 + final);
+  for (const s of open) {
     const held = days - s.openedAt;
-    pnl += shortQty * (s.entry - final);
-    pnl -= p.fee * shortQty * s.entry;
-    pnl -= p.fee * shortQty * final;
-    pnl -= p.swap * held * shortQty * s.entry;
+    pnl += qty * (s.entry - final) - p.fee * qty * (s.entry + final) - p.swap * held * qty * s.entry;
   }
   return { pnl, equity: equityPath };
 }
