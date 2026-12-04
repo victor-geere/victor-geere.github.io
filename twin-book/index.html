@@ -40,6 +40,7 @@ main { max-width: 1200px; margin: 0 auto; padding: 0 1.25rem 2rem; display: grid
 .stat .value.loss { color: var(--loss); }
 .stat .sub { font-size: 0.72rem; color: var(--muted); }
 canvas { width: 100%; height: 320px; display: block; border-radius: 8px; background: #0e1512; }
+canvas#equity { height: 200px; margin-top: 0.25rem; }
 .toggles { display: flex; gap: 0.5rem; margin-top: 0.6rem; flex-wrap: wrap; }
 .toggles button { background: #121a16; color: var(--fg); border: 1px solid var(--line); border-radius: 999px; padding: 0.35rem 0.8rem; font-size: 0.8rem; cursor: pointer; }
 .toggles button.active { background: var(--gain); color: #06140c; border-color: var(--gain); }
@@ -69,6 +70,8 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px;
   <section class="card chart-card">
     <div class="stats" id="stats"></div>
     <canvas id="cone" width="640" height="380"></canvas>
+    <p class="hint" style="margin:0.5rem 0 0.2rem;color:var(--muted);font-size:0.72rem">Portfolio equity</p>
+    <canvas id="equity" width="640" height="220"></canvas>
     <div class="toggles" id="toggles" hidden>
       <button data-band="both" class="active">Both</button>
       <button data-band="itm">In the money</button>
@@ -258,6 +261,7 @@ function runBookCorrect(path, p) {
       }
     }
     tryHarvest(px, days);
+    equityPath.push(equity(px, days));
   }
   const final = path[path.length - 1];
   const days = p.horizon;
@@ -272,7 +276,7 @@ function runBookCorrect(path, p) {
     pnl -= p.fee * shortQty * final;
     pnl -= p.swap * held * shortQty * s.entry;
   }
-  return pnl;
+  return { pnl, equity: equityPath };
 }
 function gbmPath(mu, sigma, T, steps, z) {
   const path = new Array(steps);
@@ -306,7 +310,9 @@ function simulateCone(p, nPaths = 180, nSteps = 80) {
   const zs = [];
   for (let i = 0; i < nPaths; i++) zs.push(boxMuller(nSteps, 0xA11CE + i * 997));
   const paths = zs.map(z => gbmPath(p.drift, p.vol, T, nSteps, z));
-  const pnls = paths.map(path => runBookCorrect(path, p));
+  const results = paths.map(path => runBookCorrect(path, p));
+  const pnls = results.map(r => r.pnl);
+  const equities = results.map(r => r.equity);
   const itm = pnls.map(x => x > 0);
   // Envelopes
   const itmMin = new Array(nSteps).fill(Infinity), itmMax = new Array(nSteps).fill(-Infinity);
@@ -329,7 +335,7 @@ function simulateCone(p, nPaths = 180, nSteps = 80) {
   const median = sorted[Math.floor(nPaths/2)];
   const p05 = sorted[Math.floor(nPaths*0.05)];
   const p95 = sorted[Math.floor(nPaths*0.95)];
-  return { paths, itm, itmMin, itmMax, otmMin, otmMax, overlap, pitm, expected, median, p05, p95, pnls };
+  return { paths, equities, itm, itmMin, itmMax, otmMin, otmMax, overlap, pitm, expected, median, p05, p95, pnls };
 }
 function bsmCone(mu, sigma, T, steps) {
   const upper = [], lower = [];
@@ -422,6 +428,52 @@ function draw() {
   ctx.fillText(yMax.toFixed(0), 4, 14);
   ctx.fillText(S0.toFixed(0), 4, yOf(S0)+3);
   ctx.fillText(yMin.toFixed(0), 4, h-18);
+  drawEquity();
+}
+function drawEquity() {
+  if (!model || !model.equities) return;
+  const canvas = document.getElementById('equity');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  canvas.width = w * dpr; canvas.height = h * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+  const series = model.equities;
+  const n = series[0] ? series[0].length : 0;
+  if (n < 2) return;
+  let yMin = Infinity, yMax = -Infinity;
+  for (const eq of series) for (const v of eq) { if (v < yMin) yMin = v; if (v > yMax) yMax = v; }
+  const pad = (yMax - yMin) * 0.06 || 1;
+  yMin -= pad; yMax += pad;
+  const xOf = t => 40 + (t / (n - 1)) * (w - 50);
+  const yOf = v => h - 20 - ((v - yMin) / (yMax - yMin)) * (h - 32);
+  const start = series[0][0];
+  ctx.globalAlpha = 0.2;
+  for (let i = 0; i < series.length; i++) {
+    const isItm = model.itm[i];
+    if (band === 'itm' && !isItm) continue;
+    if (band === 'otm' && isItm) continue;
+    ctx.beginPath();
+    ctx.strokeStyle = isItm ? '#1f9d62' : '#d24b4b';
+    for (let t = 0; t < n; t++) {
+      const x = xOf(t), y = yOf(series[i][t]);
+      if (t === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    }
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  ctx.setLineDash([3, 3]);
+  ctx.strokeStyle = '#8a9a92';
+  ctx.beginPath();
+  ctx.moveTo(xOf(0), yOf(start));
+  ctx.lineTo(xOf(n - 1), yOf(start));
+  ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#8a9a92';
+  ctx.font = '10px system-ui';
+  ctx.fillText(start.toFixed(0), 4, yOf(start) + 3);
 }
 function renderStats() {
   if (!model) return;
