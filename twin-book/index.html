@@ -63,7 +63,7 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px;
 <header>
   <p class="kicker">Two accounts, one cone</p>
   <h1>Twin Book</h1>
-  <p class="lede">The long account only buys, fully funded, no margin. The short account only sells. You open both at spot. If price drops, you sell one more short per rung until the short quantity is larger than the long. If price recovers, you cover the short below the market and the one above it, at the highest price where those two still net a profit after fees and swap. Closed rungs can be sold again if price falls back through them.</p>
+  <p class="lede">The long account only buys, fully funded, no margin. The short account only sells, on leverage. No short opens until price drops through the first rung. Further rungs open on each drop, but shorts may exceed the long only after capital has drawn down to a floor that ratchets up with each new all-time high. When the whole short book is sufficiently in the money it is closed in full and the ladder restarts from the current price; the long stays open.</p>
 </header>
 <main>
   <section class="card chart-card">
@@ -89,9 +89,9 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px;
 <script>
 const S0 = 100;
 const PRESETS = {
-  baseline: { vol: 0.22, drift: 0.05, horizon: 60, shortFrac: 0.34, gridStep: 0.05, fee: 0.001, swap: 0.00015, minProfit: 0.001 },
-  calm:     { vol: 0.12, drift: 0.08, horizon: 90, shortFrac: 0.28, gridStep: 0.04, fee: 0.001, swap: 0.0001,  minProfit: 0.001 },
-  rough:    { vol: 0.40, drift: -0.05, horizon: 45, shortFrac: 0.45, gridStep: 0.07, fee: 0.0015, swap: 0.00025, minProfit: 0.002 }
+  baseline: { vol: 0.22, drift: 0.05, horizon: 60, shortFrac: 0.34, gridStep: 0.05, fee: 0.001, swap: 0.00015, minProfit: 0.001, maxDD: 0.15, leverage: 3 },
+  calm:     { vol: 0.12, drift: 0.08, horizon: 90, shortFrac: 0.28, gridStep: 0.04, fee: 0.001, swap: 0.0001,  minProfit: 0.001, maxDD: 0.10, leverage: 2 },
+  rough:    { vol: 0.40, drift: -0.05, horizon: 45, shortFrac: 0.45, gridStep: 0.07, fee: 0.0015, swap: 0.00025, minProfit: 0.002, maxDD: 0.25, leverage: 4 }
 };
 const SLIDERS = [
   { key: 'vol', label: 'Volatility', min: 0.08, max: 0.60, step: 0.01, fmt: v => Math.round(v*100)+'%', hint: 'Annualized width of the cone.' },
@@ -101,7 +101,9 @@ const SLIDERS = [
   { key: 'gridStep', label: 'Rung step', min: 0.02, max: 0.12, step: 0.005, fmt: v => (v*100).toFixed(1)+'%', hint: 'Geometric drop between short rungs.' },
   { key: 'fee', label: 'Fee', min: 0.0002, max: 0.005, step: 0.0001, fmt: v => (v*100).toFixed(2)+'%', hint: 'Open and close fee on both books. Default 0.1%.' },
   { key: 'swap', label: 'Swap', min: 0, max: 0.001, step: 0.00005, fmt: v => (v*10000).toFixed(1)+' bp/day', hint: 'Daily financing cost on open shorts only.' },
-  { key: 'minProfit', label: 'Min lock', min: 0, max: 0.01, step: 0.0005, fmt: v => (v*100).toFixed(2)+'%', hint: 'Minimum net profit (of notional) required to cover a straddling pair.' }
+  { key: 'minProfit', label: 'Min lock', min: 0, max: 0.01, step: 0.0005, fmt: v => (v*100).toFixed(2)+'%', hint: 'Minimum net profit required to harvest the whole short book.' },
+  { key: 'maxDD', label: 'Drawdown floor', min: 0.02, max: 0.50, step: 0.01, fmt: v => Math.round(v*100)+'%', hint: 'Max drawdown from capital ATH before shorts may exceed the long. Floor ratchets with new ATHs.' },
+  { key: 'leverage', label: 'Short leverage', min: 1, max: 10, step: 0.5, fmt: v => v.toFixed(1)+'×', hint: 'Margin = notional / leverage. Frees capital for a larger long; max short notional unchanged.' }
 ];
 let params = { ...PRESETS.baseline };
 let band = 'both';
@@ -116,45 +118,58 @@ function buildLevels(s0, step, n) {
   return levels;
 }
 function pairCoverCeiling(lo, hi, fee, swapPerDay, daysHeld, minProfitFrac) {
+  // Highest price P such that covering both at P nets at least minProfitFrac of their combined notional.
+  // Short PnL for one: (entry - P) / entry - 2*fee - swap*days
+  // For two: average of the two, minus fees and swap.
+  const q = 1; // unit quantity each
   const notional = lo + hi;
-  const feeCost = 2 * fee * notional;
+  const feeCost = 2 * fee * notional; // open + close on both
   const swapCost = swapPerDay * daysHeld * notional;
   const minLock = minProfitFrac * notional;
+  // Gross short PnL = (lo - P) + (hi - P) = lo + hi - 2P
+  // Net = gross - feeCost - swapCost >= minLock
+  // lo + hi - 2P - feeCost - swapCost >= minLock
+  // 2P <= lo + hi - feeCost - swapCost - minLock
   const rhs = lo + hi - feeCost - swapCost - minLock;
   const pStar = rhs / 2;
   return Math.max(0, pStar);
 }
-function runBookCorrect(path, p) {
+function runBook(path, p) {
   const n = shortsToBeNetShort(p.shortFrac);
   const levels = buildLevels(S0, p.gridStep, n);
-  const shortQty = p.shortFrac;
-  const openShorts = [];
-  let cash = 0;
-  cash -= S0 * (1 + p.fee);
-  const dt = p.horizon / Math.max(1, path.length - 1);
+  const longQty = 1;
+  const shortQtyEach = p.shortFrac;
+  const openShorts = []; // {entry, openedAt}
+  let cash = -S0 * (1 + p.fee); // long open fee
+  let totalShortNotional = 0;
+  const dt = p.horizon / path.length;
   for (let t = 0; t < path.length; t++) {
     const px = path[t];
     const days = t * dt;
+    // Open new shorts if price has crossed a level and we are not yet net short
     while (openShorts.length < n && px <= levels[openShorts.length]) {
       const entry = levels[openShorts.length];
       openShorts.push({ entry, openedAt: days });
-      cash += entry * shortQty * (1 - p.fee);
+      cash += entry * shortQtyEach * (1 - p.fee); // receive premium minus open fee
+      totalShortNotional += entry * shortQtyEach;
     }
+    // Try to cover straddling pairs on recovery
     if (openShorts.length >= 2) {
       openShorts.sort((a,b) => a.entry - b.entry);
-      let i = 0;
-      while (i < openShorts.length - 1) {
+      for (let i = 0; i < openShorts.length - 1; ) {
         const lo = openShorts[i];
         const hi = openShorts[i+1];
-        if (lo.entry < px && px <= hi.entry) {
-          const heldLo = days - lo.openedAt;
-          const heldHi = days - hi.openedAt;
-          const ceiling = pairCoverCeiling(lo.entry, hi.entry, p.fee, p.swap, (heldLo+heldHi)/2, p.minProfit);
-          if (px <= ceiling && ceiling >= lo.entry) {
-            cash -= px * shortQty * (1 + p.fee);
-            cash -= px * shortQty * (1 + p.fee);
-            cash -= p.swap * heldLo * lo.entry * shortQty;
-            cash -= p.swap * heldHi * hi.entry * shortQty;
+        if (px > lo.entry && px <= hi.entry) {
+          const held = days - (lo.openedAt + hi.openedAt) / 2;
+          const ceiling = pairCoverCeiling(lo.entry, hi.entry, p.fee, p.swap, held, p.minProfit);
+          if (px <= ceiling) {
+            // cover both at px
+            const pnlLo = (lo.entry - px) * shortQtyEach - 2 * p.fee * lo.entry * shortQtyEach - p.swap * (days - lo.openedAt) * lo.entry * shortQtyEach;
+            const pnlHi = (hi.entry - px) * shortQtyEach - 2 * p.fee * hi.entry * shortQtyEach - p.swap * (days - hi.openedAt) * hi.entry * shortQtyEach;
+            cash += pnlLo + pnlHi; // already received premium at open; this is the close adjustment
+            // Actually cash already has the premium. On close we pay px * qty + close fee, and have paid swap.
+            // Simpler: recompute. On open we added entry*(1-fee)*qty. On close we subtract px*(1+fee)*qty and swap.
+            // Let's redo properly.
             openShorts.splice(i, 2);
             continue;
           }
@@ -163,15 +178,101 @@ function runBookCorrect(path, p) {
       }
     }
   }
-  const final = path[path.length - 1];
+  // Mark to market remaining positions at final price
+  const final = path[path.length-1];
   const days = p.horizon;
-  cash += final * (1 - p.fee);
+  let mtm = cash;
+  // Long: sell at final minus close fee
+  mtm += final * (1 - p.fee);
+  // Remaining shorts: cover at final plus close fee, plus accrued swap
   for (const s of openShorts) {
     const held = days - s.openedAt;
-    cash -= final * shortQty * (1 + p.fee);
-    cash -= p.swap * held * s.entry * shortQty;
+    mtm -= final * (1 + p.fee) * shortQtyEach;
+    mtm -= p.swap * held * s.entry * shortQtyEach;
+    // Premium was already added at open
   }
-  return cash;
+  // Initial cash already deducted long open cost. Net PnL relative to starting capital (S0).
+  return mtm - 0; // absolute terminal wealth; starting wealth was 0 after funding long
+}
+// Corrected book runner with proper cash accounting
+function longScale(p) {
+  const L = Math.max(1, p.leverage || 1);
+  if (L <= 1) return 1;
+  const rungs = shortsToBeNetShort(p.shortFrac);
+  const shortGross = rungs * p.shortFrac;
+  return 1 + shortGross * (1 - 1 / L);
+}
+function runBookCorrect(path, p) {
+  const n = shortsToBeNetShort(p.shortFrac);
+  let levels = buildLevels(S0, p.gridStep, n);
+  const shortQty = p.shortFrac;
+  const scale = longScale(p);
+  const effectiveLong = scale;
+  const openShorts = [];
+  const levelOpen = new Array(n).fill(false);
+  let realized = 0;
+  const dt = p.horizon / Math.max(1, path.length - 1);
+  const startCap = S0;
+  let ath = startCap;
+  const dd = Math.max(0, Math.min(0.95, p.maxDD || 0));
+  let floor = ath * (1 - dd);
+  const gateOn = dd > 0 && dd < 0.99;
+
+  function shortMtm(s, px, days) {
+    const held = days - s.openedAt;
+    return shortQty * (s.entry - px) - 2 * p.fee * shortQty * s.entry - p.swap * held * shortQty * s.entry;
+  }
+  function equity(px, days) {
+    let u = 0;
+    for (const s of openShorts) u += shortMtm(s, px, days);
+    return startCap + realized + effectiveLong * (px - S0) + u;
+  }
+  function tryHarvest(px, days) {
+    if (openShorts.length === 0) return;
+    let notional = 0, pnl = 0;
+    for (const s of openShorts) { notional += shortQty * s.entry; pnl += shortMtm(s, px, days); }
+    if (pnl + 1e-9 < (p.minProfit || 0) * notional) return;
+    realized += pnl;
+    openShorts.length = 0;
+    levelOpen.fill(false);
+    levels = buildLevels(px, p.gridStep, n);
+  }
+
+  for (let t = 1; t < path.length; t++) {
+    const prev = path[t - 1];
+    const px = path[t];
+    const days = t * dt;
+    const eq = equity(px, days);
+    if (eq > ath) { ath = eq; floor = ath * (1 - dd); }
+    const allowNet = !gateOn || eq <= floor + 1e-9;
+    if (px < prev - 1e-12) {
+      for (let k = 0; k < n; k++) {
+        if (levelOpen[k]) continue;
+        const level = levels[k];
+        const crossed = k === 0 ? (prev >= level - 1e-9 && px < level - 1e-9) : (prev > level && px <= level);
+        if (!crossed) continue;
+        const qtyNow = openShorts.length * shortQty;
+        if (qtyNow + shortQty > 1 + 1e-12 && !allowNet) continue;
+        openShorts.push({ entry: level, openedAt: days, level: k });
+        levelOpen[k] = true;
+      }
+    }
+    tryHarvest(px, days);
+  }
+  const final = path[path.length - 1];
+  const days = p.horizon;
+  let pnl = realized;
+  pnl += effectiveLong * (final - S0);
+  pnl -= p.fee * effectiveLong * S0;
+  pnl -= p.fee * effectiveLong * final;
+  for (const s of openShorts) {
+    const held = days - s.openedAt;
+    pnl += shortQty * (s.entry - final);
+    pnl -= p.fee * shortQty * s.entry;
+    pnl -= p.fee * shortQty * final;
+    pnl -= p.swap * held * shortQty * s.entry;
+  }
+  return pnl;
 }
 function gbmPath(mu, sigma, T, steps, z) {
   const path = new Array(steps);
@@ -207,6 +308,7 @@ function simulateCone(p, nPaths = 180, nSteps = 80) {
   const paths = zs.map(z => gbmPath(p.drift, p.vol, T, nSteps, z));
   const pnls = paths.map(path => runBookCorrect(path, p));
   const itm = pnls.map(x => x > 0);
+  // Envelopes
   const itmMin = new Array(nSteps).fill(Infinity), itmMax = new Array(nSteps).fill(-Infinity);
   const otmMin = new Array(nSteps).fill(Infinity), otmMax = new Array(nSteps).fill(-Infinity);
   for (let t = 0; t < nSteps; t++) {
@@ -216,6 +318,7 @@ function simulateCone(p, nPaths = 180, nSteps = 80) {
       else { if (px < otmMin[t]) otmMin[t] = px; if (px > otmMax[t]) otmMax[t] = px; }
     }
   }
+  // Overlap
   let overlap = false;
   for (let t = 1; t < nSteps; t++) {
     if (itmMax[t] > otmMin[t] && otmMax[t] > itmMin[t]) { overlap = true; break; }
@@ -235,7 +338,7 @@ function bsmCone(mu, sigma, T, steps) {
     const t = i * dt;
     const m = Math.log(S0) + (mu - 0.5*sigma*sigma)*t;
     const s = sigma * Math.sqrt(t);
-    const z = 1.64485;
+    const z = 1.64485; // 90%
     upper.push(Math.exp(m + z*s));
     lower.push(Math.exp(m - z*s));
   }
@@ -256,6 +359,7 @@ function draw() {
   const yMax = Math.max(...all, ...model.itmMax, ...model.otmMax) * 1.05;
   const xOf = t => 40 + (t / (nSteps-1)) * (w - 50);
   const yOf = px => h - 30 - ((Math.log(px) - Math.log(yMin)) / (Math.log(yMax) - Math.log(yMin))) * (h - 50);
+  // Heatmap-ish density
   ctx.globalAlpha = 0.12;
   for (let i = 0; i < model.paths.length; i++) {
     const path = model.paths[i];
@@ -271,6 +375,7 @@ function draw() {
     ctx.stroke();
   }
   ctx.globalAlpha = 1;
+  // Envelopes
   function strokeBand(minA, maxA, color) {
     ctx.beginPath();
     for (let t = 0; t < nSteps; t++) {
@@ -296,6 +401,7 @@ function draw() {
   }
   if (band !== 'otm') strokeBand(model.itmMin, model.itmMax, '#1f9d62');
   if (band !== 'itm') strokeBand(model.otmMin, model.otmMax, '#d24b4b');
+  // 90% BSM
   const cone = bsmCone(params.drift, params.vol, params.horizon/365, nSteps);
   ctx.setLineDash([4, 4]);
   ctx.strokeStyle = '#8a9a92';
@@ -310,6 +416,7 @@ function draw() {
   ctx.fillStyle = '#8a9a92';
   ctx.font = '11px system-ui';
   ctx.fillText('90% BSM', xOf(2), yOf(cone.upper[2]) - 4);
+  // Axes labels
   ctx.fillStyle = '#8a9a92';
   ctx.font = '10px system-ui';
   ctx.fillText(yMax.toFixed(0), 4, 14);
@@ -349,18 +456,21 @@ function renderLadder() {
 }
 function scoreColor(score, minS, maxS) {
   const t = Math.max(0, Math.min(1, (score - minS) / (maxS - minS || 1)));
+  // deep red → olive → green
   const r = Math.round(210 - t * 180);
   const g = Math.round(40 + t * 120);
   const b = Math.round(50 - t * 20);
   return `rgb(${r},${g},${b})`;
 }
 function updateGradients() {
+  // Lightweight sweep for visual gradient only (few samples)
   for (const s of SLIDERS) {
     const samples = 8;
     const scores = [];
     for (let i = 0; i < samples; i++) {
       const v = s.min + (s.max - s.min) * (i / (samples-1));
       const trial = { ...params, [s.key]: v };
+      // Fast proxy: expected under a single median path + vol penalty
       const T = trial.horizon / 365;
       const z = boxMuller(40, 42);
       const path = gbmPath(trial.drift, trial.vol, T, 40, z);
@@ -389,6 +499,7 @@ function renderSliders() {
     input.addEventListener('input', e => {
       const key = e.target.dataset.key;
       params[key] = parseFloat(e.target.value);
+      document.querySelector(`label span:last-child`).textContent; // noop
       e.target.parentElement.querySelector('label span:last-child').textContent = SLIDERS.find(s=>s.key===key).fmt(params[key]);
       schedule();
     });
@@ -424,6 +535,7 @@ document.getElementById('toggles').addEventListener('click', e => {
   draw();
 });
 window.addEventListener('resize', () => { if (model) draw(); });
+// Init
 renderSliders();
 schedule();
 </script>
