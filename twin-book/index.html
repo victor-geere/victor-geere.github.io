@@ -86,6 +86,10 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px;
       <button data-preset="calm">Calm drift</button>
       <button data-preset="rough">Rough tape</button>
     </div>
+    <div class="presets" id="goals">
+      <button data-goal="green" class="active">Most paths green</button>
+      <button data-goal="expect">Max expected return</button>
+    </div>
     <div id="sliders"></div>
     <div class="ladder" id="ladder"></div>
   </section>
@@ -112,7 +116,11 @@ const SLIDERS = [
   { key: 'maxDD', label: 'Drawdown floor', min: 0.02, max: 0.50, step: 0.01, fmt: v => Math.round(v*100)+'%', hint: 'Max drawdown from capital ATH before shorts may exceed the long. Floor ratchets with new ATHs.' },
   { key: 'leverage', label: 'Short leverage', min: 1, max: 10, step: 0.5, fmt: v => v.toFixed(1)+'×', hint: 'Margin = notional / leverage. Frees capital for a larger long; max short notional unchanged.' }
 ];
-let params = { ...PRESETS.baseline };
+const GOALS = {
+  green:  { shortFrac: 0.22, gridStep: 0.06, volMult: 0.40, startGap: 0.05, trail: 0.02 },
+  expect: { shortFrac: 0.50, gridStep: 0.03, volMult: 0.25, startGap: 0.05, trail: 0.02 }
+};
+let params = { ...PRESETS.baseline, startGap: 0 };
 let band = 'both';
 let model = null;
 
@@ -229,7 +237,7 @@ function runBookCorrect(path, p) {
   const startCap = S0;
   const equityPath = [startCap];
   let step = stepFor(p.gridStep, p.vol, startCap, startCap, p.volMult);
-  let levels = buildLevels(S0, step, n);
+  let levels = buildLevels(S0 * (1 - (p.startGap || 0)), step, n);
   let trailLow = Infinity;
 
   function mtm(s, px, days) {
@@ -584,6 +592,16 @@ function applyPreset(name) {
 document.getElementById('presets').addEventListener('click', e => {
   const btn = e.target.closest('button');
   if (btn) applyPreset(btn.dataset.preset);
+});
+function applyGoal(name) {
+  params = { ...params, ...GOALS[name] };
+  document.querySelectorAll('#goals button').forEach(b => b.classList.toggle('active', b.dataset.goal === name));
+  renderSliders();
+  schedule();
+}
+document.getElementById('goals').addEventListener('click', e => {
+  const btn = e.target.closest('button');
+  if (btn) applyGoal(btn.dataset.goal);
 });
 document.getElementById('toggles').addEventListener('click', e => {
   const btn = e.target.closest('button');
