@@ -94,9 +94,9 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px;
 <script>
 const S0 = 100;
 const PRESETS = {
-  baseline: { vol: 0.22, drift: 0.05, horizon: 60, shortFrac: 0.34, gridStep: 0.05, fee: 0.001, swap: 0.00015, minProfit: 0.001, maxDD: 0.15, leverage: 3, volMult: 0.45 },
-  calm:     { vol: 0.12, drift: 0.08, horizon: 90, shortFrac: 0.28, gridStep: 0.04, fee: 0.001, swap: 0.0001,  minProfit: 0.001, maxDD: 0.10, leverage: 2, volMult: 0.35 },
-  rough:    { vol: 0.40, drift: -0.05, horizon: 45, shortFrac: 0.45, gridStep: 0.07, fee: 0.0015, swap: 0.00025, minProfit: 0.002, maxDD: 0.25, leverage: 4, volMult: 0.7 }
+  baseline: { vol: 0.22, drift: 0.05, horizon: 60, shortFrac: 0.34, gridStep: 0.05, fee: 0.001, swap: 0.00015, minProfit: 0.001, maxDD: 0.15, leverage: 3, volMult: 0.45, trail: 0.02 },
+  calm:     { vol: 0.12, drift: 0.08, horizon: 90, shortFrac: 0.28, gridStep: 0.04, fee: 0.001, swap: 0.0001,  minProfit: 0.001, maxDD: 0.10, leverage: 2, volMult: 0.35, trail: 0.015 },
+  rough:    { vol: 0.40, drift: -0.05, horizon: 45, shortFrac: 0.45, gridStep: 0.07, fee: 0.0015, swap: 0.00025, minProfit: 0.002, maxDD: 0.25, leverage: 4, volMult: 0.7, trail: 0.03 }
 };
 const SLIDERS = [
   { key: 'vol', label: 'Volatility', min: 0.08, max: 0.60, step: 0.01, fmt: v => Math.round(v*100)+'%', hint: 'Annualized width of the cone.' },
@@ -105,6 +105,7 @@ const SLIDERS = [
   { key: 'shortFrac', label: 'Short size', min: 0.15, max: 0.60, step: 0.01, fmt: v => Math.round(v*100)+'% of long', hint: 'Each short is this fraction of the long. Net short when n × fraction > 1.' },
   { key: 'gridStep', label: 'Rung step', min: 0.02, max: 0.12, step: 0.005, fmt: v => (v*100).toFixed(1)+'%', hint: 'Base spacing before the volatility multiplier.' },
   { key: 'volMult', label: 'Vol multiplier', min: 0.15, max: 1.5, step: 0.05, fmt: v => v.toFixed(2)+'×', hint: 'Scales rung spacing by volatility. Lower stacks shorts faster when vol is low.' },
+  { key: 'trail', label: 'Trail stop', min: 0.005, max: 0.08, step: 0.005, fmt: v => (v*100).toFixed(1)+'%', hint: 'Shorts close when price rises this far above the low since they opened.' },
   { key: 'fee', label: 'Fee', min: 0.0002, max: 0.005, step: 0.0001, fmt: v => (v*100).toFixed(2)+'%', hint: 'Open and close fee on both books. Default 0.1%.' },
   { key: 'swap', label: 'Swap', min: 0, max: 0.001, step: 0.00005, fmt: v => (v*10000).toFixed(1)+' bp/day', hint: 'Daily financing cost on open shorts only.' },
   { key: 'minProfit', label: 'Min lock', min: 0, max: 0.01, step: 0.0005, fmt: v => (v*100).toFixed(2)+'%', hint: 'Minimum net profit required to harvest the whole short book.' },
@@ -229,6 +230,7 @@ function runBookCorrect(path, p) {
   const equityPath = [startCap];
   let step = stepFor(p.gridStep, p.vol, startCap, startCap, p.volMult);
   let levels = buildLevels(S0, step, n);
+  let trailLow = Infinity;
 
   function mtm(s, px, days) {
     const held = days - s.openedAt;
@@ -252,17 +254,23 @@ function runBookCorrect(path, p) {
         if (prev >= level && px < level) {
           open.push({ entry: level, openedAt: days, level: k });
           used[k] = true;
+          if (px < trailLow) trailLow = px;
         }
       }
     } else if (open.length) {
-      let notional = 0, pnl = 0;
-      for (const s of open) { notional += qty * s.entry; pnl += mtm(s, px, days); }
-      if (pnl > (p.minProfit || 0) * notional && pnl > 0) {
-        realized += pnl;
-        open.length = 0;
-        used.fill(false);
-        step = stepFor(p.gridStep, p.vol, eqNow(px, days), startCap, p.volMult);
-        levels = buildLevels(px, step, n);
+      if (px < trailLow) trailLow = px;
+      const trailPx = trailLow * (1 + (p.trail || 0.02));
+      if (px >= trailPx) {
+        let pnl = 0;
+        for (const s of open) pnl += mtm(s, px, days);
+        if (pnl > 0) {
+          realized += pnl;
+          open.length = 0;
+          used.fill(false);
+          trailLow = Infinity;
+          step = stepFor(p.gridStep, p.vol, eqNow(px, days), startCap, p.volMult);
+          levels = buildLevels(px, step, n);
+        }
       }
     }
     equityPath.push(eqNow(px, days));
