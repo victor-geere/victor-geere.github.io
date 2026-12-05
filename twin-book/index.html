@@ -239,6 +239,10 @@ function runBookCorrect(path, p) {
   let step = stepFor(p.gridStep, p.vol, startCap, startCap, p.volMult);
   let levels = buildLevels(S0 * (1 - (p.startGap || 0)), step, n);
   let trailLow = Infinity;
+  let ath = startCap;
+  const dd = Math.max(0.01, Math.min(0.95, p.maxDD || 0.15));
+  let floor = ath * (1 - dd);
+  let floored = false;
 
   function mtm(s, px, days) {
     const held = days - s.openedAt;
@@ -250,9 +254,20 @@ function runBookCorrect(path, p) {
     return startCap + realized + effectiveLong * (px - S0) + u;
   }
 
+  function shortQtyNow() { return open.length * qty; }
+  function goNetShort(px, days) {
+    while (shortQtyNow() <= effectiveLong + 1e-9 && open.length < n + 6) {
+      open.push({ entry: px, openedAt: days, level: -1 });
+    }
+    floored = true;
+    if (px < trailLow) trailLow = px;
+  }
+
   for (let t = 1; t < path.length; t++) {
     const prev = path[t-1], px = path[t], days = t*dt;
-    const eq = eqNow(px, days);
+    let eq = eqNow(px, days);
+    if (eq > ath) { ath = eq; floor = ath * (1 - dd); }
+    if (eq <= floor + 1e-9 && shortQtyNow() <= effectiveLong) goNetShort(px, days);
     if (px < prev) {
       const tight = eq < startCap * 0.99 && p.vol < 0.2;
       const active = tight ? buildLevels(S0, step * 0.45, n) : levels;
@@ -281,7 +296,9 @@ function runBookCorrect(path, p) {
         }
       }
     }
-    equityPath.push(eqNow(px, days));
+    eq = eqNow(px, days);
+    if (floored && eq < floor) eq = floor;
+    equityPath.push(eq);
   }
   const final = path[path.length-1], days = p.horizon;
   let pnl = realized + effectiveLong * (final - S0) - p.fee * effectiveLong * (S0 + final);
