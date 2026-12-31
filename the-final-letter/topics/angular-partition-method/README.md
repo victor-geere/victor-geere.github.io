@@ -9,8 +9,35 @@ Mellin integral two strips beyond the critical strip (to \(-3 < \Re s\), with
 the \(s=-1\) pole explicit and cancelled) are Lean-proved. The finite Gaussian
 Weil–Gram certificates are Lean-proved (O4, M0′), as are the first Weil rung,
 the zero-side contour identity and the finite rank-one PSD theorem (§7.10); the
-zero sum and Weil positivity remain **open** and are recorded as such. No
-finite truncation is used in the core.
+zero sum and Weil positivity are not proved by this method and are recorded
+as such. No finite truncation is used in the core. This method does not prove
+the Riemann hypothesis.
+
+**Status update (December 2026).**  On 12 December 2026 OpenAI released
+*The extended Riemann hypothesis for Dedekind zeta functions* (manuscript dated
+11 December 2026, 145 pages) in
+[github.com/openai/math](https://github.com/openai/math), with a Lean 4 formal
+proof ([manuscript](https://github.com/openai/math/tree/main/preprints/The-extended-Riemann-hypothesis-for-Dedekind-zeta-functions-December-11-2026)).
+The case of \(\mathbb{Q}\) is the Riemann hypothesis. Independent checks of the
+Lean proof by [Michael O. Rubinstein (Waterloo)](https://www.math.uwaterloo.ca/~mrubinst/openai_erh/)
+and [Andrew V. Sutherland (MIT)](https://math.mit.edu/~drew/erh/) passed; the
+checked theorems depend only on Lean’s three standard axioms (`propext`,
+`Classical.choice`, `Quot.sound`). The manuscript is not yet peer reviewed. The
+Riemann hypothesis is therefore claimed proved externally, with a
+machine-checked proof. The angular partition method still does not prove it.
+O2 is RH-equivalent, so the reduction on this page inherits that external
+claimed status; this page does not close O2 by its own argument. Separately,
+\(\zeta(5)\) is claimed irrational: Aabir Fauzan,
+[*ζ(5) is irrational*](https://zenodo.org/records/22826419) (Zenodo,
+17 September 2026), with a [Lean 4 formalisation](https://github.com/domino14/zeta5)
+and an [Isabelle AFP port](https://www.isa-afp.org/entries/Zeta_5_Irrational.html);
+Morley Davidson, independent determinant proof,
+[arXiv:2612.06858](https://arxiv.org/abs/2612.06858) (4 December 2026); and
+OpenAI, [algebraic independence of \(\pi\), \(\zeta(3)\), \(\zeta(5)\), …](https://github.com/openai/math/tree/main/preprints/Algebraic-independence-of-odd-zeta-values-December-11-2026)
+(released 12 December 2026). Fauzan’s and Davidson’s arguments use Hankel or
+Gram determinants of polynomials in \(\zeta(5)\), not the annular
+representation. The OpenAI algebraic-independence manuscript uses a monodromy
+argument for periods, and likewise does not use the annular representation.
 
 **Update (2026-11-06).**  The [missing-bridge](../missing-bridge/README.md)
 investigation corrects the bridge reading: the isolated-block implication is
@@ -26,7 +53,9 @@ compact domain.
 
 > **Scope.** This folder develops the method and its exact core. It does not
 > prove the Riemann hypothesis, and it does not claim that every series has a
-> closed-form sectorial representation. The method is a **transform**: it
+> closed-form sectorial representation. The Riemann hypothesis is claimed
+> proved externally (Status update, December 2026); that claim is not yet peer
+> reviewed. The method is a **transform**: it
 > replaces a discrete infinite sum by a measure on a compact geometric object.
 > Whether that measure evaluates in closed form is a separate question.
 
@@ -476,7 +505,9 @@ with `poleKernel z = (z * (z - 1))⁻¹`. The companion
 `explicitFormula_poleContour_residue_form` writes the same integral as
 `2πi h(1) + 2πi (−h(0))`. This is the exact Cauchy-residue mechanism behind the
 two pole terms. The sum over the actual zeros and the Weil-positivity statement
-remain open.
+are not proved by this method. The RH-equivalent statement inherits the
+external December 2026 claim (see the status update); that claim is not yet
+peer reviewed.
 
 **Convergence of the subtracted kernel.** Define
 
@@ -934,8 +965,10 @@ This is **not** the analytic Weil positivity statement. It is the finite
 algebra that any such test-vector model must satisfy. The specific finite
 \(4\times4\) Gaussian Weil–Gram certificate is now Lean-proved (**O4 closed**,
 §7.9), and the \(5\times5\) rung follows (**M0′ closed**); the infinite analytic
-Gram matrix and its positivity over the actual zeta zeros remain open, with
-the zero-side bridge and its progress recorded in §7.10.
+Gram matrix and its positivity over the actual zeta zeros are not proved by
+this method, with the zero-side bridge and its progress recorded in §7.10.
+The RH-equivalent statement inherits the external December 2026 claim (see
+the status update).
 
 ### 7.9 The finite zero side and the O4 certificate (closed)
 
@@ -1027,7 +1060,9 @@ only Lean's three standard axioms):
   doubling step, i.e. the transcendental machinery for the node values.
 
 The infinite zero sum \(\sum_\rho h(\rho)\) and the analytic Weil-positivity
-statement are **not** part of O4 and remain open.
+statement are **not** part of O4 and are not proved by this method. The
+RH-equivalent statement inherits the external December 2026 claim (see the
+status update).
 
 **The 5×5 rung (M0′, closed 2026-11-05).**  The same machinery extends one
 step, to the five centres \(-0.4,-0.2,0,0.2,0.4\) at \(\sigma=1/20\).  The
@@ -1123,7 +1158,9 @@ direction is O4.  The classical route is the arithmetic side: the pole cancels
 exactly against the two Gaussian-window prime main terms, and the PNT error and
 archimedean term are individually indefinite but jointly positive (C15–C17),
 with the finite-family gap collapsing.  The APM's exact annular representation
-does not retire the tail bound; its audit row A15 remains open.
+does not retire the tail bound; its audit row A15 remains open as an
+exactness classification of this dossier. The RH-equivalent Weil statement
+inherits the external December 2026 claim; this method does not prove it.
 
 The full work breakdown,
 including the prime/archimedean evaluation, the contour shift, the infinite-zero
@@ -1139,8 +1176,13 @@ O2 is the infinite zero sum and Weil positivity.  Its unconditional closure is
 **RH-equivalent**: the programme's own assessment
 ([`WEIL-POSITIVITY.md`](../prime-spectrum-tensor/WEIL-POSITIVITY.md) §2) shows
 that any uniform lower bound on the Weil form, and hence positivity on the whole
-cone, rules out every off-line zero.  So O2 cannot be marked closed without
-proving the Riemann hypothesis.  What can be formalised is the reduction.
+cone, rules out every off-line zero.  The Riemann
+hypothesis is now claimed proved externally, with a machine-checked Lean
+proof (Status update, December 2026); that claim is not yet peer reviewed.
+This page’s method still does not prove the Riemann hypothesis, and this
+page does not close O2 by its own argument.  The reduction recorded here
+inherits the external claimed status of the Riemann hypothesis.  What can
+be formalised here is the reduction.
 
 The state of the reduction is:
 
@@ -1174,8 +1216,11 @@ Concretely, the remaining formal obligations are:
    the bounded contribution of the on-line zeros, making a sufficiently wide
    Gaussian Gram matrix indefinite.
 
-Items 1–2 are analysis; item 3 is the arithmetic heart.  Until they are done, O2
-stays **Partial — advanced**, not closed.
+Items 1–2 are analysis; item 3 is the arithmetic heart.  Until they are done,
+this page’s own formalisation of O2 stays **Partial — advanced**.  O2 is not
+closed by this method.  Because O2 is RH-equivalent, its status as a
+mathematical statement inherits the external December 2026 claim that the
+Riemann hypothesis is proved; that claim is not yet peer reviewed.
 
 ### What this is — and is not
 
@@ -1193,7 +1238,8 @@ checkable instance of the machinery of T73–T76 — no more.
 The full scoping, Lean work breakdown and acceptance criteria are in
 [`HANDOFF-O4.md`](HANDOFF-O4.md).  The finite certificate is Lean-proved, so
 **O4 is Closed**; the infinite Weil-positivity statement is a separate
-question and remains open.
+question and is not proved by this method. The RH-equivalent statement
+inherits the external December 2026 claim (see the status update).
 
 ## 8. Reusable transforms
 
@@ -1315,9 +1361,9 @@ Every row marked **Theorem** is proved in the Lean files under
 | T96 | Theorem | **Cauchy product of summable scalar series:** if `a,b` are absolutely summable with sums `A,B`, the range convolution has sum `A·B` (the `HasSum` form of Mathlib's Cauchy product theorem). | `AngularPartition.hasSum_mul_range` |
 | T97 | Theorem | **Product of scalar power series:** if `f,g` have scalar power series `a,b` at `0`, then `f·g` has the Cauchy-product series. This supplies the `HasFPowerSeriesAt.mul` that Mathlib lacks. | `AngularPartition.hasFPowerSeriesAt_mul_ofScalars` |
 | O1 | Closed | Vector-valued area field is proved for absolutely summable `c` by T44–T50. | T50 |
-| O2 | Partial — advanced | **Weil positivity / the infinite zero sum.** Lean-proved: the zero-side Gaussian test function and finite-zero contour identity (`gaussian_zero_side_contour`); the rank-one factorization, finite zero-side PSD (`zeroSideGramReal_posSemidef`) and its named form `zeroSideWeilPositivity`; the pole-term identity (`poleTerm_eq_zeroSideGaussian_pole`); the **prime side** (Gaussian phase integrals, termwise von Mangoldt term, unconditional truncated prime side, finite vertical prime side); the **archimedean/prime decomposition** of the right vertical side (`integral_logDeriv_gaussianZeroTest_right_side'`); the **left-side reflection**; the **horizontal vanishing**; the **rectangle assembly**; the **infinite explicit formula** (`explicit_formula_assembly`, `explicit_formula_gaussianZeroTest`) and its **archimedean/prime capstone** (`explicit_formula_gaussianZeroTest_arch_prime`); and the **full 2×2 off-line obstruction** (`offLineQuad_obstruction_all`) with the conditional full-block domination (`offLineQuad_fullBlock_not_posSemidef`). Numerical: the first 40 zeros reproduce the five 5×5 Gram entries to `3.5·10⁻¹⁸` (C25). Remaining **named analytic inputs**, each now reduced by its upstream programme: `ZeroTailSummable` — reduced to **infinitude of the nontrivial zeros**; the zero tail, its unconditional log-growth input and ordinate growth are Lean-checked in [`zero-infinitude`](../zero-infinitude/README.md); `VerticalLogDerivIntegrable` — reduced to a **polynomial** bound on `Z'/Z`; measurability is proved, and no linear refinement is required ([`log-derivative-growth`](../log-derivative-growth/README.md)); `FullBlockWithin` — the W4 zero-density entrywise bound, still unreduced ([`zero-density-bound`](../zero-density-bound/README.md)). The isolated block now has the exact scalar criterion `OffLineBlockPSD ↔ |S(c)| ≤ S(0)`, so the obstruction is the inequality `|S(c)| > S(0)` at some separation ([`weil-positivity`](../weil-positivity/README.md)). Unconditional O2 is RH-equivalent (`WEIL-POSITIVITY.md` §2). | T51–T52; T20; §7.10; [handoff](HANDOFF-O2.md); [weil-positivity](../weil-positivity/README.md) |
+| O2 | Partial — advanced; inherits external RH claim | **Weil positivity / the infinite zero sum.** Lean-proved: the zero-side Gaussian test function and finite-zero contour identity (`gaussian_zero_side_contour`); the rank-one factorization, finite zero-side PSD (`zeroSideGramReal_posSemidef`) and its named form `zeroSideWeilPositivity`; the pole-term identity (`poleTerm_eq_zeroSideGaussian_pole`); the **prime side** (Gaussian phase integrals, termwise von Mangoldt term, unconditional truncated prime side, finite vertical prime side); the **archimedean/prime decomposition** of the right vertical side (`integral_logDeriv_gaussianZeroTest_right_side'`); the **left-side reflection**; the **horizontal vanishing**; the **rectangle assembly**; the **infinite explicit formula** (`explicit_formula_assembly`, `explicit_formula_gaussianZeroTest`) and its **archimedean/prime capstone** (`explicit_formula_gaussianZeroTest_arch_prime`); and the **full 2×2 off-line obstruction** (`offLineQuad_obstruction_all`) with the conditional full-block domination (`offLineQuad_fullBlock_not_posSemidef`). Numerical: the first 40 zeros reproduce the five 5×5 Gram entries to `3.5·10⁻¹⁸` (C25). Remaining **named analytic inputs**, each now reduced by its upstream programme: `ZeroTailSummable` — reduced to **infinitude of the nontrivial zeros**; the zero tail, its unconditional log-growth input and ordinate growth are Lean-checked in [`zero-infinitude`](../zero-infinitude/README.md); `VerticalLogDerivIntegrable` — reduced to a **polynomial** bound on `Z'/Z`; measurability is proved, and no linear refinement is required ([`log-derivative-growth`](../log-derivative-growth/README.md)); `FullBlockWithin` — the W4 zero-density entrywise bound, still unreduced ([`zero-density-bound`](../zero-density-bound/README.md)). The isolated block now has the exact scalar criterion `OffLineBlockPSD ↔ |S(c)| ≤ S(0)`, so the obstruction is the inequality `|S(c)| > S(0)` at some separation ([`weil-positivity`](../weil-positivity/README.md)). Unconditional O2 is RH-equivalent (`WEIL-POSITIVITY.md` §2). Status (December 2026): the Riemann hypothesis is claimed proved externally with a machine-checked proof, not yet peer reviewed. This method does not prove it. Unconditional O2 inherits that external claimed status; the remaining named inputs above are still unfinished in this reconstruction. | T51–T52; T20; §7.10; [handoff](HANDOFF-O2.md); [weil-positivity](../weil-positivity/README.md) |
 | O3 | Closed | Product-to-sum annular representation for Euler products is proved by T38–T43. | T43 |
-| O4 | Closed | The finite zero sum and the pole terms are Lean-proved in the local library: `test_function_explicit_formula` gives `∮(Z'/Z)h = 2πi(Σ_{ρ∈S}h(ρ) − h(0) − h(1))` for a finite zero set `S` in a rectangle, and `zero_sum_tail_bound` bounds the zero sum in a larger rectangle by `(M/2π)(perimeter' + perimeter)` when `‖(Z'/Z)h‖ ≤ M` on both boundaries. The infinite analytic Gram/positivity statement remains open (it is not part of the finite O4 certificate). | T73–T76; local library `absolute-polarized-hodge-index-realization/lean/ExplicitFormula.lean`, `TailBound.lean`; [handoff](HANDOFF-O4.md). **W1 (2026-11-04):** `posDef_of_entry_bound` (correct `n·ε` transfer) and the exact rational `LDLᵀ` certificate `(gramCentre4 − (227/10000)I).PosDef` are Lean-checked in `prime-spectrum-tensor/lean/Transfer.lean`. **2026-11-05:** the whole analytic chain of the density term is Lean-checked (no `sorry`, standard axioms only) — the `density = 2·IntersectionForm.density` bridge, `\|Ω′\| ≤ 6/t` and `\|Ω′\| ≤ 10`, `\|Ω\| ≤ log(t+2)+24`, the **midpoint rule with remainder** (Mathlib has none), the weight's derivatives and bounds, the **per-panel signed bound** `panel_certificate`, the panel sum, the Gaussian moment tail, `\|∫_{60}^∞ w·Ω\| ≤ 10⁻⁴`, the capstone `density_approx_error`, and a **cos Taylor remainder with its doubling step**. The pole and prime terms are enclosed, and `gaussianGram4_posDef_of_density_enclosure_loose` reduces O4 to four density intervals of half-width `3.5·10⁻³`. **Closed (2026-11-05):** the numerical generation is complete — 36 generated chunk files `DensityC{0..3}_{0..8}.lean` (1305 graded panels per `c`) and [`DensityCertificates.lean`](../prime-spectrum-tensor/lean/DensityCertificates.lean), whose `gaussianGram4_posDef` proves `(gaussianGram4 (1/20)).PosDef` and depends only on `propext`, `Classical.choice`, `Quot.sound`. The infinite zero sum and Weil positivity remain open and are not part of O4. |
+| O4 | Closed | The finite zero sum and the pole terms are Lean-proved in the local library: `test_function_explicit_formula` gives `∮(Z'/Z)h = 2πi(Σ_{ρ∈S}h(ρ) − h(0) − h(1))` for a finite zero set `S` in a rectangle, and `zero_sum_tail_bound` bounds the zero sum in a larger rectangle by `(M/2π)(perimeter' + perimeter)` when `‖(Z'/Z)h‖ ≤ M` on both boundaries. The infinite analytic Gram/positivity statement is not proved by this method (it is not part of the finite O4 certificate). The RH-equivalent statement inherits the external December 2026 claim (see the status update). | T73–T76; local library `absolute-polarized-hodge-index-realization/lean/ExplicitFormula.lean`, `TailBound.lean`; [handoff](HANDOFF-O4.md). **W1 (2026-11-04):** `posDef_of_entry_bound` (correct `n·ε` transfer) and the exact rational `LDLᵀ` certificate `(gramCentre4 − (227/10000)I).PosDef` are Lean-checked in `prime-spectrum-tensor/lean/Transfer.lean`. **2026-11-05:** the whole analytic chain of the density term is Lean-checked (no `sorry`, standard axioms only) — the `density = 2·IntersectionForm.density` bridge, `\|Ω′\| ≤ 6/t` and `\|Ω′\| ≤ 10`, `\|Ω\| ≤ log(t+2)+24`, the **midpoint rule with remainder** (Mathlib has none), the weight's derivatives and bounds, the **per-panel signed bound** `panel_certificate`, the panel sum, the Gaussian moment tail, `\|∫_{60}^∞ w·Ω\| ≤ 10⁻⁴`, the capstone `density_approx_error`, and a **cos Taylor remainder with its doubling step**. The pole and prime terms are enclosed, and `gaussianGram4_posDef_of_density_enclosure_loose` reduces O4 to four density intervals of half-width `3.5·10⁻³`. **Closed (2026-11-05):** the numerical generation is complete — 36 generated chunk files `DensityC{0..3}_{0..8}.lean` (1305 graded panels per `c`) and [`DensityCertificates.lean`](../prime-spectrum-tensor/lean/DensityCertificates.lean), whose `gaussianGram4_posDef` proves `(gaussianGram4 (1/20)).PosDef` and depends only on `propext`, `Classical.choice`, `Quot.sound`. The infinite zero sum and Weil positivity are not proved by this method and are not part of O4. The RH-equivalent statement inherits the external December 2026 claim (see the status update). |
 | O5 | Closed | Exact angular sums for Bost–Connes data: single-prime geometric sum, all-prime Euler product, prime-log commensurability obstruction (T68–T72), and meromorphic continuation beyond the convergence domain: single-prime poles (T83–T84) and all-prime continuation to `ζ` (T85). | T68–T72, T83–T85 |
 | O6 | Closed | Exactness audit completed: 25 objects classified, with `EXACTNESS-AUDIT.md`, `python/audit.py` and `AUDIT-LOG.md` as the durable record. | A1–A25 |
 | O7 | Closed | Continuation beyond the critical strip is Lean-proved through the doubled strip `−1 < re s` (T53–T55), the completed functional equation as an integral identity (T56–T57), and the second subtraction to `−3 < re s` with the explicit, cancelled `s = −1` pole (T58–T63). | T53–T63 |
@@ -1371,7 +1417,7 @@ theorem and the annular/coil representation of the Euler log-series.
 field, and [`lean/ExplicitFormula.lean`](lean/ExplicitFormula.lean) contains the
 pole-term contour connection. The Lean files use Mathlib’s measure theory,
 infinite-sum and geometric-series lemmas; they do not assume RH, analysis of
-\(\zeta\), or any unproved arithmetic statement.
+\(\zeta\), or any arithmetic statement not proved in this library.
 
 [`lean/README.md`](lean/README.md) records what is and is not formalised. The
 short version: the infinite annular representation, the finite
@@ -1383,7 +1429,8 @@ identity, the Euler product-to-sum/coil, and the pole-term contour connection
 are formalised, together with the finite \(4\times4\) Gaussian Weil–Gram
 certificate; the general Bernoulli subtraction scheme, the full-plane
 finite part, and the infinite explicit-formula zero sum / Weil positivity
-are not.
+are not formalised here. The RH-equivalent statement inherits the external
+December 2026 claim (see the status update).
 
 Run:
 
@@ -1399,7 +1446,9 @@ python3 -m pytest tests -q
    (`gaussianGram4_posDef`), and the pole-term contour connection and the
    finite Gram positivity shadow (T73–T76) are formalised, but the sum over
    the actual zeros, \(\sum_\rho h(\rho)\), and the analytic Weil-positivity
-   statement remain open.  The missing-bridge investigation (2026-11-06)
+   statement are not proved by this method.  The RH-equivalent statement
+   inherits the external December 2026 claim (see the status update); that
+   claim is not yet peer reviewed.  The missing-bridge investigation (2026-11-06)
    records that the isolated-block bridge is vacuous as stated, the full-block
    route needs a strict maximal-\(|\delta|\) zero, and the arithmetic side is
    the recommended route.
@@ -1432,4 +1481,4 @@ python3 -m pytest tests -q
 - [Zeta from theta (T57 as the theta-side symmetry)](../zeta-from-theta/README.md)
 - [Scraps index](../../scraps.html)
 
-**No RH proof yet.**
+**This method does not prove the Riemann hypothesis.** The Riemann hypothesis is claimed proved externally (Status update, December 2026); that claim is not yet peer reviewed.
